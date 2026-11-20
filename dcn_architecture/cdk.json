@@ -1,5 +1,5 @@
 {
-  "app": "npx tsc && npx tsx bin/dcn_architecture.ts",
+  "app": "npx tsc && npx tsx bin/app.ts",
   "watch": {
     "include": [
       "**"
@@ -17,6 +17,13 @@
     ]
   },
   "context": {
+    "budgetEmail": "test@example.com",
+    "budgetLimitUsd": 1,
+    "g1Url": "https://g1.example.com",
+    "g2Url": "https://g2.example.com",
+    "g3TicketingUrl": "https://g3-ticketing.example.com",
+    "g3BillingUrl": "https://g3-billing.example.com",
+    "g5Url": "https://g5.example.com",
     "@aws-cdk-containers/ecs-service-extensions:enableDefaultLogDriver": true,
     "@aws-cdk/aws-apigateway:authorizerChangeDeploymentLogicalId": true,
     "@aws-cdk/aws-apigateway:disableCloudWatchRole": true,
