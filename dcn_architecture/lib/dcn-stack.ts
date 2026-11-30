@@ -40,28 +40,30 @@ export class DcnStack extends cdk.Stack {
       subnetConfiguration: [{ name: 'isolated', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 24 }],
     });
     // Lets the VPC-attached Lambda read SSM Parameter Store (single AZ to limit cost).
-    vpc.addInterfaceEndpoint('SsmEndpoint', {
+    const ssmEndpoint = vpc.addInterfaceEndpoint('SsmEndpoint', {
       service: ec2.InterfaceVpcEndpointAwsService.SSM,
       subnets: { subnets: [vpc.isolatedSubnets[0]] },
     });
 
     const fnSg = new ec2.SecurityGroup(this, 'UsersFnSg', { vpc });
     const dbSg = new ec2.SecurityGroup(this, 'DbSg', { vpc });
-    dbSg.addIngressRule(fnSg, ec2.Port.tcp(5432), 'Users Lambda to Aurora');
+    dbSg.addIngressRule(fnSg, ec2.Port.tcp(5432), 'Users Lambda to Postgres');
 
-    // ---- Users database: Aurora PostgreSQL Serverless v2 (scales to 0 ACU = auto-pause) ----
-    const db = new rds.DatabaseCluster(this, 'UsersDb', {
-      engine: rds.DatabaseClusterEngine.auroraPostgres({ version: rds.AuroraPostgresEngineVersion.VER_16_6 }),
+    // ---- Users database: RDS PostgreSQL (Free Plan compatible, supports password auth) ----
+    const db = new rds.DatabaseInstance(this, 'UsersDb', {
+      engine: rds.DatabaseInstanceEngine.postgres({
+        version: rds.PostgresEngineVersion.of('16', '16'),
+      }),
+      instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
       credentials: rds.Credentials.fromPassword('dcn_admin', cdk.SecretValue.cfnParameter(dbPassword)),
-      defaultDatabaseName: 'users',
-      writer: rds.ClusterInstance.serverlessV2('Writer'),
-      serverlessV2MinCapacity: 0,
-      serverlessV2MaxCapacity: 1,
+      databaseName: 'users',
+      allocatedStorage: 20,
+      maxAllocatedStorage: 20,
       vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       securityGroups: [dbSg],
       storageEncrypted: true,
-      backup: { retention: cdk.Duration.days(1) },
+      backupRetention: cdk.Duration.days(1),
       deletionProtection: false,
       removalPolicy: cdk.RemovalPolicy.DESTROY, // academic project
     });
@@ -77,9 +79,9 @@ export class DcnStack extends cdk.Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
       handler: 'index.handler',
-      code: lambda.Code.fromAsset('users-service'), // put your bundled Express app here
+      code: lambda.Code.fromAsset('users-service/dist'),
       memorySize: 512,
-      timeout: cdk.Duration.seconds(30), // covers Aurora resume from pause
+      timeout: cdk.Duration.seconds(30),
       vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       securityGroups: [fnSg],
@@ -88,7 +90,7 @@ export class DcnStack extends cdk.Stack {
         removalPolicy: cdk.RemovalPolicy.DESTROY,
       }),
       environment: {
-        DB_HOST: db.clusterEndpoint.hostname,
+        DB_HOST: db.instanceEndpoint.hostname,
         DB_PORT: '5432',
         DB_NAME: 'users',
         DB_USER: 'dcn_admin',
@@ -100,6 +102,7 @@ export class DcnStack extends cdk.Stack {
         JWT_EXPIRES_IN: '1h',
       },
     });
+    this.usersFn.node.addDependency(ssmEndpoint);
     this.usersFn.addToRolePolicy(new cdk.aws_iam.PolicyStatement({
       actions: ['ssm:GetParameter', 'ssm:GetParameters'],
       resources: [this.formatArn({ service: 'ssm', resource: 'parameter', resourceName: `${SSM_PREFIX.slice(1)}/*` })],
@@ -131,9 +134,9 @@ export class DcnStack extends cdk.Stack {
     route(apigw.HttpMethod.POST, '/users/register', usersPublic, false);
     route(apigw.HttpMethod.POST, '/users/login', usersPublic, false);
     route(apigw.HttpMethod.GET, '/users', usersPublic, false); // ?email= lookup, protected by X-Service-Key in the app
-    route(apigw.HttpMethod.GET, '/.well-known/openid-configuration', usersPublic, false);
-    route(apigw.HttpMethod.GET, '/.well-known/jwks.json', usersPublic, false);
-    route(apigw.HttpMethod.ANY, '/users/{proxy+}', usersSecured, true);
+    const openidRoutes = route(apigw.HttpMethod.GET, '/.well-known/openid-configuration', usersPublic, false);
+    const jwksRoutes = route(apigw.HttpMethod.GET, '/.well-known/jwks.json', usersPublic, false);
+    const usersProxyRoutes = route(apigw.HttpMethod.ANY, '/users/{proxy+}', usersSecured, true);
 
     // Downstream domains (other groups' base URLs come from cdk.json context)
     const g1 = ctx('g1Url', 'https://g1.example.com');
@@ -162,12 +165,16 @@ export class DcnStack extends cdk.Stack {
       new integ.HttpUrlIntegration('events-public', `${g2}/events`, { parameterMapping: strip() }), false);
     // /bookings/* and /internal/* are intentionally not routed (API Gateway returns 404).
 
-    // ---- Message broker: RabbitMQ on Amazon MQ (single node, free-tier size) ----
+    // Wait for OIDC discovery/JWKS routes, default stage, and Lambda before validating JwtAuthorizer
+    const jwtAuthConstruct = api.node.tryFindChild('JwtAuthorizer') ?? usersProxyRoutes[0].node.findChild('JwtAuthorizer');
+    jwtAuthConstruct.node.addDependency(...openidRoutes, ...jwksRoutes, api.defaultStage!, this.usersFn);
+
+    // ---- Message broker: RabbitMQ on Amazon MQ (single node) ----
     const broker = new mq.CfnBroker(this, 'Broker', {
-      brokerName: 'dcn-g4-rabbitmq',
+      brokerName: 'dcn-g4-rabbitmq-2',
       engineType: 'RABBITMQ',
       engineVersion: '3.13',
-      hostInstanceType: 'mq.t3.micro',
+      hostInstanceType: 'mq.m7g.medium',
       deploymentMode: 'SINGLE_INSTANCE',
       publiclyAccessible: true, // other groups' services connect over AMQPS; no SG support on public brokers
       autoMinorVersionUpgrade: true,
@@ -193,7 +200,7 @@ export class DcnStack extends cdk.Stack {
     // ---- Outputs ----
     new cdk.CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
     new cdk.CfnOutput(this, 'UsersFunctionUrl', { value: fnUrl.url });
-    new cdk.CfnOutput(this, 'DbEndpoint', { value: db.clusterEndpoint.hostname });
+    new cdk.CfnOutput(this, 'DbEndpoint', { value: db.instanceEndpoint.hostname });
     new cdk.CfnOutput(this, 'BrokerAmqpEndpoint', { value: cdk.Fn.select(0, broker.attrAmqpEndpoints) });
   }
 }

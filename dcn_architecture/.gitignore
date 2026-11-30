@@ -1,7 +1,8 @@
 !jest.config.js
 *.d.ts
 node_modules
-
+users-service/node_modules
+dist
 # CDK asset staging directory
 cdk.context.json
 .cdk.staging
