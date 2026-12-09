@@ -12,10 +12,9 @@ const env = { account: process.env.AWS_ACCOUNT, region: process.env.AWS_REGION }
 
 const dcn = new DcnStack(app, 'DcnStack', { env, alertEmail: email });
 // Cross-stack references (function name, API id) already make DcnBudgetStack depend on DcnStack.
+// Kill switch only; the budgets are created by scripts/budgets.sh (see lib/budget-stack.ts).
 new BudgetStack(app, 'DcnBudgetStack', {
   env,
-  email,
-  limitUsd: Number(app.node.tryGetContext('budgetLimitUsd') ?? 1),
   usersFunctionName: dcn.usersFn.functionName,
   apiId: dcn.httpApi.apiId,
 });

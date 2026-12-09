@@ -1,0 +1,77 @@
+name: Deploy infrastructure
+
+on:
+  push:
+    branches: [main]
+    paths: ['dcn_architecture/**', '.github/workflows/deploy-infra.yml']
+  pull_request:
+    paths: ['dcn_architecture/**', '.github/workflows/deploy-infra.yml']
+  workflow_dispatch:
+    inputs:
+      allow_replace:
+        description: 'Allow replacing the API Gateway or broker (changes their URLs for every group)'
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write   # GitHub OIDC token, exchanged for the AWS deploy role
+  contents: read
+
+concurrency:
+  group: deploy-infra-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-north-1
+
+defaults:
+  run:
+    working-directory: dcn_architecture
+
+jobs:
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            dcn_architecture/package-lock.json
+            dcn_architecture/users-service/package-lock.json
+
+      - name: Install CDK dependencies
+        run: npm ci
+
+      - name: Build Users Lambda bundle
+        working-directory: dcn_architecture/users-service
+        run: npm ci && npm run build
+
+      - name: Type-check
+        run: npm run build
+
+      - name: AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Diff (pull requests)
+        if: github.event_name == 'pull_request'
+        run: bash scripts/ci.sh diff
+
+      - name: Deploy (main)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          ALLOW_REPLACE: ${{ inputs.allow_replace || 'false' }}
+        run: bash scripts/ci.sh deploy
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### CDK diff'; echo '```'; cat diff.txt 2>/dev/null | tail -n 150 || echo 'no diff'; echo '```'
+            if [ -f outputs.json ]; then echo '### Stack outputs'; echo '```json'; cat outputs.json; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"

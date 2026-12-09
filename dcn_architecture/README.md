@@ -1,8 +1,72 @@
 # DCN Group 4 – AWS Infrastructure (CDK)
 
-Infrastructure-as-code for **Group 4** of the Event Management System: the **Users microservice**, the **API Gateway** and the **RabbitMQ message broker**. Everything is written in TypeScript with the **AWS CDK** and deployed to **eu-west-1 (Ireland)**.
+Infrastructure-as-code for **Group 4** of the Event Management System: the **Users microservice**, the **API Gateway** and the **RabbitMQ message broker**. Everything is written in TypeScript with the **AWS CDK** and deployed to **eu-north-1 (Stockholm)**.
 
 This guide assumes you have never used AWS before.
+
+> **Just want to run it?** You don't need AWS. See [Run locally](#run-locally-no-aws) below: one `docker compose` command.
+
+---
+
+## Run locally (no AWS)
+
+`compose.yaml` runs the same backend on your machine with Docker. It needs **Docker Desktop** only: no AWS account, no credentials, no cost.
+
+```bash
+cd dcn_architecture
+docker compose up --build -d     # gateway on http://localhost:8080
+docker compose logs -f           # follow the logs (Ctrl+C stops following, not the stack)
+docker compose down              # stop; add -v to also wipe the database and the JWT key
+```
+
+| AWS | Local container | Code |
+|---|---|---|
+| API Gateway + JWT authorizer | `gateway` (port 8080) | `local-gateway/server.js` |
+| Users Lambda | `users` (internal only) | `users-service/src/app.js`, the same Express app, started by `src/server.js` |
+| RDS PostgreSQL 16 | `db` (port 55432) | `postgres:16-alpine` |
+| SSM Parameter Store | environment variables in `compose.yaml` and a JWT key generated on first start (kept in a Docker volume) | `users-service/src/lib.js` |
+| Amazon MQ (RabbitMQ) | `broker`, only with `--profile broker` (ports 5672, UI on 15672) | `rabbitmq:3.13-management` |
+| (no equivalent) | `adminer` (port 8081): web UI to browse and edit the database | `adminer:4` |
+
+**Local credentials.** These are fixed development values. They are not the AWS secrets in SSM.
+
+| To open | Where | Login |
+|---|---|---|
+| Adminer (database web UI) | http://localhost:8081 | System **PostgreSQL**, server `db`, username `dcn_admin`, password `local-dev-password`, database `users` |
+| Database from a desktop client (DBeaver, pgAdmin, VS Code) | `localhost:55432` | username `dcn_admin`, password `local-dev-password`, database `users` |
+| RabbitMQ management UI (`--profile broker`) | http://localhost:15672 | username `dcn_admin`, password `local-dev-password` |
+| Internal Users routes (`GET /users?email=`, service-to-service) | http://localhost:8080 | header `X-Service-Key: local-dev-service-key` |
+| The app itself | frontend or http://localhost:8080 | no default account: register one, then make it admin (see below) |
+
+In Adminer the server is `db` (the container's name on the Docker network), not `localhost`. A desktop client runs outside Docker, so it uses `localhost:55432`.
+
+The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**
+
+**Connect the frontend:** create `frontend/.env.local` containing `VITE_API_URL=http://localhost:8080`, then restart `npm run dev`.
+
+**Live reload:** run `docker compose up --build --watch` instead. Edits in `users-service/src` or `local-gateway/server.js` then restart that container automatically.
+
+**Make a user admin** (the local version of the `grantRole` Lambda task):
+
+```bash
+docker compose exec db psql -U dcn_admin -d users -c "UPDATE users SET roles = '{client,admin}' WHERE lower(email) = lower('me@mail.com');"
+```
+
+Then log in again: roles are read into the token at login.
+
+**See the data:** open Adminer at http://localhost:8081 and log in with the credentials above. A step-by-step guide is in the [root README](../README.md#see-the-database-adminer). To use different ports, set `DB_HOST_PORT` / `ADMINER_PORT`. This only shows the **local** database: the AWS one is in a private network with no public access.
+
+### What runs locally and what needs AWS
+
+| Runs locally (Docker) | Only on AWS (deploy with `scripts/bootstrap.sh`) |
+|---|---|
+| Users service: register, login, JWT, profiles, roles | The public URL that other groups and the deployed frontend use |
+| API gateway: routes, JWT checks, identity headers | Gateway throttling (20 req/s) and the Lambda Function URL |
+| PostgreSQL database (+ Adminer to view it) | CloudWatch alarms and the SNS alert emails |
+| RabbitMQ (optional, `--profile broker`) | Budgets and the kill switch |
+| Frontend (`npm run dev` in `frontend/`) | Other groups' services (G1, G2, G3, G5). They are not ours to run: their routes return `503` locally unless you set `G*_URL` to a copy running on your machine. |
+
+Use local for day-to-day development and demos. Deploy to AWS when other groups need to reach our service, or to test the alarms and budgets.
 
 ---
 
@@ -11,7 +75,7 @@ This guide assumes you have never used AWS before.
 | Term | What it means |
 |---|---|
 | **AWS account** | Your container for all cloud resources and the bill. |
-| **Region** | A geographic AWS location (`eu-west-1` = Ireland). Resources live in one region. |
+| **Region** | A geographic AWS location (`eu-north-1` = Stockholm). Resources live in one region. |
 | **IAM** | AWS's users/permissions system. Your CLI uses IAM credentials to act on your account. |
 | **CloudFormation** | AWS's engine that creates resources from a template (JSON/YAML) and tracks them as a **stack**. |
 | **CDK** | A tool that lets you write that template as TypeScript. `cdk deploy` generates the template and hands it to CloudFormation. |
@@ -58,12 +122,14 @@ You write TypeScript → CDK turns it into a CloudFormation template → CloudFo
 | **Amazon MQ (RabbitMQ)** | Message broker for publish/subscribe between groups. | `dcn-stack.ts` |
 | **CloudWatch** | Lambda logs (1-week retention) and two alarms (Lambda errors, API 5xx). | `dcn-stack.ts` |
 | **SNS** | Delivers alarm emails and triggers the kill switch. | both stacks |
-| **AWS Budgets** | Cost alarms to stay inside the free tier. | `lib/budget-stack.ts` |
+| **AWS Budgets** | Cost alarms to stay inside the free tier. | `scripts/budgets.sh` (kill switch in `lib/budget-stack.ts`) |
 
 ### The two stacks
 
 * **`DcnStack`** – all the infrastructure above except budgets.
-* **`DcnBudgetStack`** – budgets + kill switch. It depends on `DcnStack` automatically because it uses the Lambda name and API id from it.
+* **`DcnBudgetStack`** – the kill switch (SNS topic + Lambda). It depends on `DcnStack` automatically because it uses the Lambda name and API id from it.
+
+The budgets themselves are **not** in CDK: CloudFormation offers `AWS::Budgets::Budget` only in us-east-1, which the organization SCP blocks. `scripts/budgets.sh` creates them with the AWS CLI and points the total budget at the kill-switch topic (stack output `KillTopicArn`).
 
 ---
 
@@ -98,8 +164,10 @@ You write TypeScript → CDK turns it into a CloudFormation template → CloudFo
 dcn-g4-infra/
 ├── bin/app.ts              # Entry point: creates the two stacks, sets region
 ├── lib/dcn-stack.ts        # Main infrastructure
-├── lib/budget-stack.ts     # Budgets + kill switch
-├── users-service/index.js  # Lambda code (PLACEHOLDER – replace with your Express app)
+├── lib/budget-stack.ts     # Kill switch (budgets: scripts/budgets.sh)
+├── users-service/          # Users service (Express): Lambda handler + local server + Dockerfile
+├── local-gateway/          # Local stand-in for API Gateway (used by compose.yaml only)
+├── compose.yaml            # Runs the backend locally with Docker (see "Run locally")
 ├── scripts/bootstrap.sh    # Creates secrets + deploys (see section 6)
 ├── cdk.json                # Settings you edit (see section 5)
 ├── package.json            # Dependencies and npm scripts
@@ -141,7 +209,7 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 
 ### `bin/app.ts`
 
-* Region is hardcoded to `eu-west-1`. If you change it, also change `R` in `scripts/bootstrap.sh`.
+* Region is `eu-north-1`, the only region the organization SCP allows. It is set in `.env` (`AWS_REGION`) and as `R` in `scripts/deploy.sh`, `destroy.sh` and `remove_parameters.sh`.
 
 ---
 
@@ -152,7 +220,7 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 3. Install: **Node.js 20+**, **AWS CLI v2**, **OpenSSL**, and a **bash** shell (on Windows use WSL or Git Bash).
 4. Configure credentials:
    ```bash
-   aws configure          # access key, secret key, region: eu-west-1
+   aws configure          # access key, secret key, region: eu-north-1
    aws sts get-caller-identity   # should print your account id
    ```
 5. Install the project:
@@ -171,7 +239,7 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 | `npx cdk synth` | Generates the CloudFormation template locally; nothing is created. Good for catching errors. |
 | `npx cdk diff` | Shows what would change in AWS. |
 | `npx cdk bootstrap` | One-time preparation of the account/region (see below). |
-| `npx cdk deploy --all --parameters DcnStack:DbPassword=... --parameters DcnStack:MqPassword=...` | Creates/updates both stacks. The two passwords are **required**. |
+| `npx cdk deploy --all --parameters DcnStack:DbPassword=... --parameters DcnStack:MqPassword=...` | Creates/updates both stacks. The two passwords are **required**. Then run `bash scripts/budgets.sh` for the budgets. |
 | `bash scripts/bootstrap.sh` (or `npm run deploy`) | **Recommended:** does everything above for you. |
 | `npx cdk destroy --all` | Deletes both stacks and all their resources. |
 
@@ -191,7 +259,7 @@ Then check your inbox and **confirm the SNS subscription email** ("AWS Notificat
 
 ## 8. What `scripts/bootstrap.sh` does, and why
 
-The script has three jobs.
+The script has four jobs.
 
 **1. Create the secrets in SSM (only the first time).**
 If `/dcn/g4/db-password` does not exist yet, it generates and stores four encrypted (`SecureString`) parameters:
@@ -211,6 +279,9 @@ This is an AWS/CDK step, not specific to this project. It creates a helper stack
 **3. Run `cdk deploy --all` with the passwords.**
 The script reads the passwords back from SSM and passes them as CloudFormation `--parameters` (marked `noEcho`, so they are hidden in the console). Aurora and RabbitMQ need the password at creation time, and the Lambda reads the same value from SSM at runtime, so both sides always match. `--require-approval never` skips the interactive confirmation of IAM changes.
 
+**4. Create the budgets (`scripts/budgets.sh`).**
+It creates the five monthly budgets with the AWS CLI, using `budgetEmail` and `budgetLimitUsd` from `cdk.json`. It recreates them on every run, so changes to those values apply. Run it on its own after changing them: `bash scripts/budgets.sh`.
+
 > Despite the similar name, `bootstrap.sh` ≠ `cdk bootstrap`. The script *includes* `cdk bootstrap` as one step.
 
 ---
@@ -223,7 +294,7 @@ The script reads the passwords back from SSM and passes them as CloudFormation `
 2. **Create the database tables.** CDK creates the empty `users` database only. Run your migrations from the Lambda (the DB is in a private network and not reachable from your laptop).
 3. **Share broker access** with the other groups: endpoint from `BrokerAmqpEndpoint`, user `dcn_admin`, password:
    ```bash
-   aws ssm get-parameter --region eu-west-1 --name /dcn/g4/mq-password --with-decryption --query Parameter.Value --output text
+   aws ssm get-parameter --region eu-north-1 --name /dcn/g4/mq-password --with-decryption --query Parameter.Value --output text
    ```
    The broker is publicly reachable (so other groups can connect), which is why the password is long and random.
 4. **Fill in the other groups' URLs** in `cdk.json` and redeploy.
@@ -242,15 +313,16 @@ The script reads the passwords back from SSM and passes them as CloudFormation `
     --default-route-settings ThrottlingRateLimit=20,ThrottlingBurstLimit=40
   ```
   (Find the names in the console under Lambda / API Gateway.)
-* When you finish the course, run `npx cdk destroy --all` to stop all charges.
+* When you finish the course, run `bash scripts/destroy.sh` to stop all charges.
 
 ---
 
 ## 11. Cleaning up
 
 ```bash
+bash scripts/budgets.sh --delete
 npx cdk destroy --all
-aws ssm delete-parameters --region eu-west-1 --names \
+aws ssm delete-parameters --region eu-north-1 --names \
   /dcn/g4/jwt-private-key /dcn/g4/db-password /dcn/g4/mq-password /dcn/g4/service-key
 ```
 

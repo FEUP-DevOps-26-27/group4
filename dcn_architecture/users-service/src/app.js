@@ -22,10 +22,13 @@ const isStr = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.leng
 // ---- Identity ----
 // X-User-Id / X-User-Roles are trusted ONLY when the request came through API Gateway.
 // The Lambda Function URL is public, so identity headers from it are ignored.
+// TRUST_IDENTITY_HEADERS=true is for local runs only, where the service is reachable
+// exclusively through the local gateway (compose.yaml). Never set it on the Lambda.
+const trustAllHeaders = env.TRUST_IDENTITY_HEADERS === 'true';
 app.use((req, _res, next) => {
   const ev = req.apiGateway && req.apiGateway.event;
   const domain = String((ev && ev.requestContext && ev.requestContext.domainName) || '');
-  const viaGateway = Boolean(ev) && !domain.includes('.lambda-url.');
+  const viaGateway = trustAllHeaders || (Boolean(ev) && !domain.includes('.lambda-url.'));
   req.callerId = viaGateway ? req.get('x-user-id') : undefined;
   const roles = viaGateway ? req.get('x-user-roles') : '';
   req.callerRoles = roles ? roles.split(',').map((s) => s.trim()).filter(Boolean) : [];

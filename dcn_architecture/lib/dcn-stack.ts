@@ -24,6 +24,11 @@ export class DcnStack extends cdk.Stack {
   public readonly usersFn: lambda.Function;
   public readonly httpApi: apigw.HttpApi;
 
+  // Hardcode AZs so synth never calls ec2:DescribeAvailabilityZones (blocked by the org SCP).
+  get availabilityZones(): string[] {
+    return [`${this.region}a`, `${this.region}b`];
+  }
+
   constructor(scope: Construct, id: string, props: DcnStackProps) {
     super(scope, id, props);
 
@@ -34,8 +39,9 @@ export class DcnStack extends cdk.Stack {
     const mqPassword = new cdk.CfnParameter(this, 'MqPassword', { type: 'String', noEcho: true, minLength: 16 });
 
     // ---- Network (no NAT gateway: it is not free) ----
+    // Must match the stack's availabilityZones override above (the Vpc checks they are a subset).
     const vpc = new ec2.Vpc(this, 'Vpc', {
-      maxAzs: 2,
+      availabilityZones: [`${this.region}a`, `${this.region}b`],
       natGateways: 0,
       subnetConfiguration: [{ name: 'isolated', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 24 }],
     });
@@ -170,7 +176,10 @@ export class DcnStack extends cdk.Stack {
     jwtAuthConstruct.node.addDependency(...openidRoutes, ...jwksRoutes, api.defaultStage!, this.usersFn);
 
     // ---- Message broker: RabbitMQ on Amazon MQ (single node) ----
-    const broker = new mq.CfnBroker(this, 'Broker', {
+    // Amazon MQ cannot be paused. "brokerEnabled": false in cdk.json deletes it to stop billing;
+    // turning it back on creates a NEW broker with a NEW endpoint (re-share it with the groups).
+    const brokerEnabled = String(this.node.tryGetContext('brokerEnabled') ?? 'true') !== 'false';
+    const broker = !brokerEnabled ? undefined : new mq.CfnBroker(this, 'Broker', {
       brokerName: 'dcn-g4-rabbitmq-2',
       engineType: 'RABBITMQ',
       engineVersion: '3.13',
@@ -201,6 +210,6 @@ export class DcnStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
     new cdk.CfnOutput(this, 'UsersFunctionUrl', { value: fnUrl.url });
     new cdk.CfnOutput(this, 'DbEndpoint', { value: db.instanceEndpoint.hostname });
-    new cdk.CfnOutput(this, 'BrokerAmqpEndpoint', { value: cdk.Fn.select(0, broker.attrAmqpEndpoints) });
+    if (broker) new cdk.CfnOutput(this, 'BrokerAmqpEndpoint', { value: cdk.Fn.select(0, broker.attrAmqpEndpoints) });
   }
 }

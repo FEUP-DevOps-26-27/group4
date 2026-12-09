@@ -1,0 +1,115 @@
+# Local version of the backend in lib/dcn-stack.ts, no AWS account needed.
+#
+#   docker compose up --build -d          start (gateway on http://localhost:8080, DB viewer on http://localhost:8081)
+#   docker compose --profile broker up -d  also start RabbitMQ (stand-in for Amazon MQ)
+#   docker compose down                    stop (add -v to also delete the database and JWT key)
+#
+#   AWS                         Local
+#   API Gateway + JWT authorizer -> gateway   (local-gateway/server.js)
+#   Users Lambda                 -> users     (users-service/src/server.js, same Express app)
+#   RDS PostgreSQL 16            -> db        (postgres:16)
+#   SSM Parameter Store          -> env vars below + generated key in the users-keys volume
+#   Amazon MQ (RabbitMQ 3.13)    -> broker    (only with --profile broker)
+#   (RDS query editor)           -> adminer   (database web UI)
+#
+# These passwords are local-only defaults, not the AWS ones.
+name: dcn-g4
+
+x-local-secrets: &secrets
+  DB_PASSWORD: local-dev-password
+  SERVICE_KEY: local-dev-service-key
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: users
+      POSTGRES_USER: dcn_admin
+      POSTGRES_PASSWORD: local-dev-password
+    ports:
+      # psql / DB GUI from your laptop. Not 5432, so it does not clash with a locally installed Postgres.
+      - "127.0.0.1:${DB_HOST_PORT:-55432}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dcn_admin -d users"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  users:
+    build: ./users-service
+    environment:
+      <<: *secrets
+      PORT: "3000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: users
+      DB_USER: dcn_admin
+      DB_SSL: "false"
+      JWT_PRIVATE_KEY_FILE: /data/jwt-private-key.pem
+      JWT_ISSUER: http://localhost:8080 # must equal the gateway's JWT_ISSUER
+      JWT_AUDIENCE: dcn-event-platform
+      JWT_EXPIRES_IN: 1h
+      # Only safe because this container has no published port: the gateway is the only way in.
+      TRUST_IDENTITY_HEADERS: "true"
+    volumes:
+      - users-keys:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    develop:
+      watch:
+        - path: ./users-service/src
+          target: /app/src
+          action: sync+restart
+        - path: ./users-service/package.json
+          action: rebuild
+
+  gateway:
+    build: ./local-gateway
+    environment:
+      PORT: "8080"
+      USERS_URL: http://users:3000
+      JWT_ISSUER: http://localhost:8080
+      JWT_AUDIENCE: dcn-event-platform
+      # Other groups' services, once you can run them (e.g. http://host.docker.internal:4002).
+      # Left empty, their routes answer 503.
+      G1_URL: ${G1_URL:-}
+      G2_URL: ${G2_URL:-}
+      G3_TICKETING_URL: ${G3_TICKETING_URL:-}
+      G3_BILLING_URL: ${G3_BILLING_URL:-}
+      G5_URL: ${G5_URL:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - users
+    develop:
+      watch:
+        - path: ./local-gateway/server.js
+          target: /app/server.js
+          action: sync+restart
+
+  # Web UI to browse and edit the database: http://localhost:8081
+  adminer:
+    image: adminer:4
+    environment:
+      ADMINER_DEFAULT_SERVER: db
+    ports:
+      - "127.0.0.1:${ADMINER_PORT:-8081}:8080"
+    depends_on:
+      - db
+
+  broker:
+    image: rabbitmq:3.13-management-alpine
+    profiles: [broker]
+    environment:
+      RABBITMQ_DEFAULT_USER: dcn_admin
+      RABBITMQ_DEFAULT_PASS: local-dev-password
+    ports:
+      - "127.0.0.1:5672:5672"   # AMQP (Amazon MQ uses AMQPS on 5671)
+      - "127.0.0.1:15672:15672" # management UI: http://localhost:15672
+
+volumes:
+  db-data:
+  users-keys:

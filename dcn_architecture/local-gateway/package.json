@@ -1,0 +1,13 @@
+{
+  "name": "dcn-local-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local stand-in for the AWS HTTP API Gateway defined in lib/dcn-stack.ts",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "jose": "^5.9.6"
+  }
+}

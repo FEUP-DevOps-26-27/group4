@@ -7,5 +7,7 @@ dist
 cdk.context.json
 .cdk.staging
 cdk.out
-package-lock.json
+# package-lock.json is committed so CI can run npm ci
 .env
+diff.txt
+outputs.json
