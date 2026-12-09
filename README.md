@@ -41,7 +41,7 @@ docker compose up --build -d                                  # backend on http:
 echo VITE_API_URL=http://localhost:8080 > ../frontend/.env.local
 ```
 
-Then restart `npm run dev`. Details are in [Run locally](dcn_architecture/README.md#run-locally-no-aws).
+Then restart `npm run dev`. Details are in [Run locally](dcn_architecture/README.md#1-run-locally).
 
 ### See the database (Adminer)
 

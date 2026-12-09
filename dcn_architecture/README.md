@@ -1,34 +1,38 @@
-# DCN Group 4 – AWS Infrastructure (CDK)
+# DCN Group 4 – Backend
 
-Infrastructure-as-code for **Group 4** of the Event Management System: the **Users microservice**, the **API Gateway** and the **RabbitMQ message broker**. Everything is written in TypeScript with the **AWS CDK** and deployed to **eu-north-1 (Stockholm)**.
+The **Users microservice**, the **API Gateway** and the **RabbitMQ broker** of the Event Management System. You can run it locally with Docker, or deploy it to AWS (`eu-north-1`, Stockholm) with the CDK.
 
-This guide assumes you have never used AWS before.
-
-> **Just want to run it?** You don't need AWS. See [Run locally](#run-locally-no-aws) below: one `docker compose` command.
+- [1. Run locally](#1-run-locally): for development and demos. Needs Docker only.
+- [2. Deploy to AWS](#2-deploy-to-aws): for the shared environment other groups use.
+- [Reference](#reference): architecture, configuration, costs, troubleshooting.
 
 ---
 
-## Run locally (no AWS)
+## 1. Run locally
 
-`compose.yaml` runs the same backend on your machine with Docker. It needs **Docker Desktop** only: no AWS account, no credentials, no cost.
+Requires **Docker Desktop** (running). No AWS account, no cost.
 
 ```bash
 cd dcn_architecture
-docker compose up --build -d     # gateway on http://localhost:8080
-docker compose logs -f           # follow the logs (Ctrl+C stops following, not the stack)
-docker compose down              # stop; add -v to also wipe the database and the JWT key
+docker compose up --build -d     # backend on http://localhost:8080
 ```
 
-| AWS | Local container | Code |
-|---|---|---|
-| API Gateway + JWT authorizer | `gateway` (port 8080) | `local-gateway/server.js` |
-| Users Lambda | `users` (internal only) | `users-service/src/app.js`, the same Express app, started by `src/server.js` |
-| RDS PostgreSQL 16 | `db` (port 55432) | `postgres:16-alpine` |
-| SSM Parameter Store | environment variables in `compose.yaml` and a JWT key generated on first start (kept in a Docker volume) | `users-service/src/lib.js` |
-| Amazon MQ (RabbitMQ) | `broker`, only with `--profile broker` (ports 5672, UI on 15672) | `rabbitmq:3.13-management` |
-| (no equivalent) | `adminer` (port 8081): web UI to browse and edit the database | `adminer:4` |
+To use it from the frontend, create `frontend/.env.local` with this line, then (re)start `npm run dev` in `frontend/`:
 
-**Local credentials.** These are fixed development values. They are not the AWS secrets in SSM.
+```
+VITE_API_URL=http://localhost:8080
+```
+
+| Command | What it does |
+|---|---|
+| `docker compose logs -f` | Follow the logs (Ctrl+C stops following, not the stack). |
+| `docker compose up --build --watch` | Start with live reload: edits in `users-service/src` or `local-gateway/server.js` restart that container. |
+| `docker compose --profile broker up -d` | Also start RabbitMQ. |
+| `docker compose down` | Stop. Add `-v` to also wipe the database and the JWT key. |
+
+### Local credentials
+
+These are fixed development values, not the AWS secrets.
 
 | To open | Where | Login |
 |---|---|---|
@@ -38,13 +42,7 @@ docker compose down              # stop; add -v to also wipe the database and th
 | Internal Users routes (`GET /users?email=`, service-to-service) | http://localhost:8080 | header `X-Service-Key: local-dev-service-key` |
 | The app itself | frontend or http://localhost:8080 | no default account: register one, then make it admin (see below) |
 
-In Adminer the server is `db` (the container's name on the Docker network), not `localhost`. A desktop client runs outside Docker, so it uses `localhost:55432`.
-
-The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**
-
-**Connect the frontend:** create `frontend/.env.local` containing `VITE_API_URL=http://localhost:8080`, then restart `npm run dev`.
-
-**Live reload:** run `docker compose up --build --watch` instead. Edits in `users-service/src` or `local-gateway/server.js` then restart that container automatically.
+In Adminer the server is `db` (the container's name on the Docker network), not `localhost`. A desktop client runs outside Docker, so it uses `localhost:55432`. A step-by-step Adminer guide is in the [root README](../README.md#see-the-database-adminer).
 
 **Make a user admin** (the local version of the `grantRole` Lambda task):
 
@@ -53,8 +51,6 @@ docker compose exec db psql -U dcn_admin -d users -c "UPDATE users SET roles = '
 ```
 
 Then log in again: roles are read into the token at login.
-
-**See the data:** open Adminer at http://localhost:8081 and log in with the credentials above. A step-by-step guide is in the [root README](../README.md#see-the-database-adminer). To use different ports, set `DB_HOST_PORT` / `ADMINER_PORT`. This only shows the **local** database: the AWS one is in a private network with no public access.
 
 ### What runs locally and what needs AWS
 
@@ -68,9 +64,51 @@ Then log in again: roles are read into the token at login.
 
 Use local for day-to-day development and demos. Deploy to AWS when other groups need to reach our service, or to test the alarms and budgets.
 
+### How the local setup maps to AWS
+
+| AWS | Local container | Code |
+|---|---|---|
+| API Gateway + JWT authorizer | `gateway` (port 8080) | `local-gateway/server.js` |
+| Users Lambda | `users` (internal only) | `users-service/src/app.js`, the same Express app, started by `src/server.js` |
+| RDS PostgreSQL 16 | `db` (port 55432) | `postgres:16-alpine` |
+| SSM Parameter Store | environment variables in `compose.yaml` and a JWT key generated on first start (kept in a Docker volume) | `users-service/src/lib.js` |
+| Amazon MQ (RabbitMQ) | `broker`, only with `--profile broker` (ports 5672, UI on 15672) | `rabbitmq:3.13-management` |
+| (no equivalent) | `adminer` (port 8081): web UI to browse and edit the database | `adminer:4` |
+
+The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**
+
+To use different ports, set `DB_HOST_PORT` / `ADMINER_PORT`. Adminer only shows the **local** database: the AWS one is in a private network with no public access.
+
 ---
 
-## 1. Concepts in 2 minutes
+## 2. Deploy to AWS
+
+Requires **Node.js 22+**, **AWS CLI v2**, **OpenSSL** and a **bash** shell (Git Bash or WSL on Windows). New to AWS? Read [Concepts](#concepts-in-2-minutes) first.
+
+```bash
+cd dcn_architecture
+aws configure                    # access key, secret key, region eu-north-1
+aws sts get-caller-identity      # should print your account id
+npm install
+# edit cdk.json: set "budgetEmail" to your address
+bash scripts/bootstrap.sh        # first deploy: secrets + cdk bootstrap + deploy + budgets
+```
+
+When it finishes, the terminal prints the outputs. **`ApiUrl`** is the backend URL: put it in `frontend/.env.local` as `VITE_API_URL`. Then confirm the **SNS subscription email** from AWS, or alarm emails will not arrive.
+
+| Later | Command |
+|---|---|
+| Redeploy after a change | `bash scripts/bootstrap.sh` again: it keeps the existing secrets and rebuilds the Users service. (`scripts/deploy.sh` is faster but does **not** rebuild it: run `npm run build` in `users-service/` first.) |
+| Preview changes without deploying | `npx cdk diff` |
+| Delete everything (stop all charges) | `bash scripts/destroy.sh` |
+
+What the first deploy does, and why, is explained in [What `scripts/bootstrap.sh` does](#what-scriptsbootstrapsh-does-and-why).
+
+---
+
+# Reference
+
+## Concepts in 2 minutes
 
 | Term | What it means |
 |---|---|
@@ -86,7 +124,7 @@ You write TypeScript → CDK turns it into a CloudFormation template → CloudFo
 
 ---
 
-## 2. What gets deployed
+## What gets deployed
 
 ```
                      Internet
@@ -133,7 +171,7 @@ The budgets themselves are **not** in CDK: CloudFormation offers `AWS::Budgets::
 
 ---
 
-## 3. How a request flows
+## How a request flows
 
 1. A client calls `POST /users/login` → API Gateway (public route) → Users Lambda → checks the bcrypt hash in Aurora → returns a **JWT** (RS256, 1 hour).
 2. The client calls a protected route (e.g. `POST /reservations`) with `Authorization: Bearer <JWT>`.
@@ -158,7 +196,7 @@ The budgets themselves are **not** in CDK: CloudFormation offers `AWS::Budgets::
 
 ---
 
-## 4. Project layout
+## Project layout
 
 ```
 dcn-g4-infra/
@@ -167,16 +205,16 @@ dcn-g4-infra/
 ├── lib/budget-stack.ts     # Kill switch (budgets: scripts/budgets.sh)
 ├── users-service/          # Users service (Express): Lambda handler + local server + Dockerfile
 ├── local-gateway/          # Local stand-in for API Gateway (used by compose.yaml only)
-├── compose.yaml            # Runs the backend locally with Docker (see "Run locally")
-├── scripts/bootstrap.sh    # Creates secrets + deploys (see section 6)
-├── cdk.json                # Settings you edit (see section 5)
+├── compose.yaml            # Runs the backend locally with Docker (see section 1)
+├── scripts/bootstrap.sh    # Creates secrets + deploys
+├── cdk.json                # Settings you edit (see Where to change configuration)
 ├── package.json            # Dependencies and npm scripts
 └── tsconfig.json           # TypeScript settings
 ```
 
 ---
 
-## 5. Where to change configuration
+## Where to change configuration
 
 ### `cdk.json` → `context` (the main knobs)
 
@@ -213,7 +251,7 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 
 ---
 
-## 6. Prerequisites and first-time setup
+## Prerequisites and first-time setup
 
 1. **AWS account** – create one at aws.amazon.com. Do **not** use the root user for daily work.
 2. **IAM user or SSO login** with admin permissions (for a course project, `AdministratorAccess` is the simplest).
@@ -231,7 +269,7 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 
 ---
 
-## 7. Commands
+## Commands
 
 | Command | What it does |
 |---|---|
@@ -257,7 +295,7 @@ Then check your inbox and **confirm the SNS subscription email** ("AWS Notificat
 
 ---
 
-## 8. What `scripts/bootstrap.sh` does, and why
+## What `scripts/bootstrap.sh` does, and why
 
 The script has four jobs.
 
@@ -286,7 +324,7 @@ It creates the five monthly budgets with the AWS CLI, using `budgetEmail` and `b
 
 ---
 
-## 9. After deployment: what you still need to do
+## After deployment: what you still need to do
 
 1. **Implement the Users service.** `users-service/index.js` is a stub that returns `501`. Replace it with your bundled Express app (`exports.handler = serverless(app)`) including dependencies (`pg`, `bcrypt`, `jsonwebtoken`, AWS SDK for SSM, etc.). The Lambda receives these environment variables:
    `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `SSM_DB_PASSWORD`, `SSM_JWT_PRIVATE_KEY`, `SSM_SERVICE_KEY`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_EXPIRES_IN`.
@@ -301,7 +339,7 @@ It creates the five monthly budgets with the AWS CLI, using `budgetEmail` and `b
 
 ---
 
-## 10. Cost control
+## Cost control
 
 * Costs depend on the account: new accounts receive AWS credits that cover these services for a limited time; older accounts pay normal rates. Check **Billing → Free Tier** in the console.
 * Likely paid items: **Aurora Serverless v2** (free while paused at 0 ACU, but not part of the always-free tier), the **SSM VPC endpoint** (~$7/month), and **Amazon MQ** after any free period.
@@ -317,7 +355,7 @@ It creates the five monthly budgets with the AWS CLI, using `budgetEmail` and `b
 
 ---
 
-## 11. Cleaning up
+## Cleaning up
 
 ```bash
 bash scripts/budgets.sh --delete
@@ -330,7 +368,7 @@ aws ssm delete-parameters --region eu-north-1 --names \
 
 ---
 
-## 12. Troubleshooting
+## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
