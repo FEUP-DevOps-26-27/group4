@@ -67,6 +67,8 @@ const routes = [
   ['GET', '/.well-known/openid-configuration', 'users', false],
   ['GET', '/.well-known/jwks.json', 'users', false],
   ['ANY', '/users/+', 'users', true], // {proxy+}: needs at least one segment, so /users itself is not matched
+  ['GET', '/admin/+', 'users', true], // admin tools; the Users service checks the caller is a current admin
+  ['PATCH', '/admin/+', 'users', true],
   ['GET', '/events', 'g2', false], // public catalogue search
   ...[
     ['g2', ['events', 'promoters', 'me']],

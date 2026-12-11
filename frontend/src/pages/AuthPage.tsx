@@ -88,7 +88,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             {[
               { icon: CalendarDays, t: 'Discover', d: 'Browse the full events catalogue, no account needed.' },
               { icon: CreditCard, t: 'Reserve & pay', d: 'Tickets, invoices and payments in one place.' },
-              { icon: Megaphone, t: 'Run events', d: 'Promoters and venue managers get their own tools.' },
+              { icon: Megaphone, t: 'Run events', d: 'Venue managers publish events and manage their venues.' },
               { icon: ShieldCheck, t: 'Secure by default', d: 'Signed tokens checked at the gateway on every request.' },
             ].map(({ icon: I, t, d }) => (
               <li key={t} className="flex gap-4">
@@ -175,7 +175,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                 <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-500">
                   <Sparkles className="size-3.5 text-brand-500" /> Demo accounts
                 </p>
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="mt-3 grid grid-cols-3 gap-2">
                   {DEMO_ACCOUNTS.map((a) => (
                     <button
                       key={a.email}

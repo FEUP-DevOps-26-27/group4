@@ -1,7 +1,7 @@
 import { useEffect, useState, type ComponentType } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import {
-  Activity, Building2, CalendarDays, CreditCard, House, LogIn, LogOut, Megaphone, Menu, Sparkles, Star,
+  Activity, Building2, CalendarDays, CreditCard, House, LogIn, LogOut, Megaphone, Menu, ScrollText, Sparkles, Star,
   Terminal, Ticket, Timer, UserCog, X,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
@@ -33,18 +33,19 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     ],
   },
   {
-    title: 'Manage',
+    title: 'Venue manager',
     items: [
-      { to: '/promoter', label: 'Promoter studio', icon: Megaphone, roles: ['promoter', 'admin'] },
+      { to: '/studio', label: 'Event studio', icon: Megaphone, roles: ['venue-manager'] },
       { to: '/venues', label: 'Venues', icon: Building2, roles: ['venue-manager', 'admin'] },
-      { to: '/admin', label: 'User roles', icon: UserCog, roles: ['admin'] },
     ],
   },
   {
-    title: 'Developer',
+    title: 'Admin',
     items: [
-      { to: '/console', label: 'API console', icon: Terminal },
-      { to: '/status', label: 'System status', icon: Activity },
+      { to: '/admin/users', label: 'Users', icon: UserCog, roles: ['admin'] },
+      { to: '/admin/activity', label: 'Activity log', icon: ScrollText, roles: ['admin'] },
+      { to: '/status', label: 'System status', icon: Activity, roles: ['admin'] },
+      { to: '/console', label: 'API console', icon: Terminal, roles: ['admin'] },
     ],
   },
 ];

@@ -179,6 +179,9 @@ export class DcnStack extends cdk.Stack {
     const openidRoutes = route(apigw.HttpMethod.GET, '/.well-known/openid-configuration', usersPublic, false);
     const jwksRoutes = route(apigw.HttpMethod.GET, '/.well-known/jwks.json', usersPublic, false);
     const usersProxyRoutes = route(SECURED, '/users/{proxy+}', usersSecured, true);
+    // Admin tools (user directory, suspend accounts, activity log). The Users service also checks the
+    // caller is a current admin in its database; only the methods it uses are routed.
+    route([GET, PATCH], '/admin/{proxy+}', usersSecured, true);
 
     // Downstream domains (other groups' base URLs come from cdk.json context)
     const g1 = ctx('g1Url', 'https://g1.example.com');

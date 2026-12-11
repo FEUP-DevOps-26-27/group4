@@ -2,9 +2,8 @@ const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { env, secrets, db } = require('./lib');
+const { env, secrets, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles } = require('./lib');
 
-const ALLOWED_ROLES = ['client', 'promoter', 'venue-manager', 'admin'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10); // equalises login timing for unknown emails
@@ -17,6 +16,9 @@ const problem = (res, status, title, detail) =>
   res.status(status).type('application/problem+json').json({ type: 'about:blank', title, status, detail });
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 const publicUser = (r) => ({ user_id: r.user_id, name: r.name, email: r.email, roles: r.roles });
+// What admins see in the directory. Never includes the password hash.
+const adminUser = (r) => ({ ...publicUser(r), disabled: r.disabled, created_at: r.created_at, updated_at: r.updated_at });
+const sameRoles = (a, b) => a.length === b.length && a.every((r) => b.includes(r));
 const isStr = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 
 // ---- Identity ----
@@ -122,6 +124,7 @@ app.post('/users/register', authEntry, wrap(async (req, res) => {
        SELECT * FROM u`,
       [crypto.randomUUID(), name.trim(), email.trim(), hash, ip],
     );
+    await auditBestEffort(pool, { action: 'auth.register', actor: rows[0], target: rows[0], ip });
     res.status(201).location(`/users/${rows[0].user_id}`).json(publicUser(rows[0]));
   } catch (e) {
     if (e.code === '23505') return problem(res, 409, 'Conflict', 'email already registered');
@@ -139,7 +142,15 @@ app.post('/users/login', authEntry, wrap(async (req, res) => {
   const { rows } = await pool.query('SELECT * FROM users WHERE lower(email) = lower($1)', [email.trim()]);
   const user = rows[0];
   const ok = await bcrypt.compare(password, user ? user.password_hash : DUMMY_HASH);
-  if (!user || !ok || user.disabled) return problem(res, 401, 'Unauthorized', 'invalid credentials');
+  if (!user || !ok || user.disabled) {
+    // The reason is for admins only; the caller always gets the same answer.
+    const reason = !user ? 'unknown_email' : !ok ? 'bad_password' : 'account_disabled';
+    await auditBestEffort(pool, {
+      action: 'auth.login_failed', target: user ?? { email: email.trim().slice(0, 254) }, ip: clientIp(req), details: { reason },
+    });
+    return problem(res, 401, 'Unauthorized', 'invalid credentials');
+  }
+  await auditBestEffort(pool, { action: 'auth.login', actor: user, target: user, ip: clientIp(req) });
 
   const { privateKeyPem, kid } = await secrets();
   const expiresIn = env.JWT_EXPIRES_IN || '1h';
@@ -191,36 +202,229 @@ app.patch('/users/:id', wrap(async (req, res) => {
   }
   const pool = await db();
   try {
+    // Joining the row to itself returns the values from before the update, for the audit log.
     const { rows } = await pool.query(
-      `UPDATE users SET name = COALESCE($2, name), email = COALESCE($3, email), updated_at = now()
-       WHERE user_id = $1 AND NOT disabled RETURNING *`,
+      `UPDATE users u SET name = COALESCE($2, u.name), email = COALESCE($3, u.email), updated_at = now()
+       FROM users old WHERE u.user_id = $1 AND old.user_id = u.user_id AND NOT u.disabled
+       RETURNING u.*, old.name AS old_name, old.email AS old_email`,
       [id, name === undefined ? null : name.trim(), email === undefined ? null : email.trim()],
     );
     if (!rows[0]) return problem(res, 404, 'Not Found', 'user not found');
-    res.json(publicUser(rows[0]));
+    const u = rows[0];
+    const changes = {};
+    if (u.name !== u.old_name) changes.name = { before: u.old_name, after: u.name };
+    if (u.email !== u.old_email) changes.email = { before: u.old_email, after: u.email };
+    if (Object.keys(changes).length) {
+      await auditBestEffort(pool, { action: 'account.updated', actor: u, target: u, ip: clientIp(req), details: changes });
+    }
+    res.json(publicUser(u));
   } catch (e) {
     if (e.code === '23505') return problem(res, 409, 'Conflict', 'email already registered');
     throw e;
   }
 }));
 
-// ---- updateUserRoles (admin) ----
-app.patch('/users/:id/roles', wrap(async (req, res) => {
-  const { id } = req.params;
+// ---- Admin ----
+// Admin routes check the caller's CURRENT account in the database, not only the token: a token keeps
+// its roles for up to an hour, so an admin who was demoted or suspended must lose access at once.
+// The token must also carry "admin": someone promoted since signing in has to sign in again.
+const requireAdmin = (req, res, next) => (async () => {
   if (!req.callerId) return problem(res, 401, 'Unauthorized', 'authentication required');
-  if (!req.callerRoles.includes('admin')) return problem(res, 403, 'Forbidden', 'admin role required');
+  const denied = () => problem(res, 403, 'Forbidden', 'admin role required');
+  if (!req.callerRoles.includes('admin') || !UUID_RE.test(req.callerId)) return denied();
+  const pool = await db();
+  const { rows } = await pool.query('SELECT * FROM users WHERE user_id = $1', [req.callerId]);
+  const me = rows[0];
+  if (!me || me.disabled || !me.roles.includes('admin')) return denied();
+  req.admin = me;
+  return next();
+})().catch(next);
+
+/**
+ * Locks every active admin account (in a fixed order, so concurrent calls cannot deadlock) and returns
+ * their ids. Used before anything that could remove an admin, so two admins demoting each other at the
+ * same moment cannot leave the platform with none.
+ */
+async function lockActiveAdmins(c) {
+  const { rows } = await c.query(
+    `SELECT user_id FROM users WHERE 'admin' = ANY(roles) AND NOT disabled ORDER BY user_id FOR UPDATE`,
+  );
+  return rows.map((r) => r.user_id);
+}
+
+// ---- updateUserRoles (admin) ----
+// Body: { roles: [...] }, the account's complete role list. "client" is always kept.
+app.patch('/users/:id/roles', requireAdmin, wrap(async (req, res) => {
+  const { id } = req.params;
   const { roles } = req.body || {};
-  if (!Array.isArray(roles) || roles.length === 0 || !roles.every((r) => ALLOWED_ROLES.includes(r))) {
-    return problem(res, 400, 'Bad Request', `roles must be a non-empty subset of ${ALLOWED_ROLES.join(', ')}`);
+  if (!Array.isArray(roles) || !roles.every((r) => typeof r === 'string' && ROLES.includes(r))) {
+    return problem(res, 400, 'Bad Request', `roles must be a list of: ${ROLES.join(', ')}`);
   }
   if (!UUID_RE.test(id)) return problem(res, 404, 'Not Found', 'user not found');
+  const next = normalizeRoles(roles);
+  if (id === req.admin.user_id && !next.includes('admin')) {
+    return problem(res, 409, 'Conflict', 'you cannot remove your own admin role; ask another admin');
+  }
+  const pool = await db();
+  const out = await transaction(pool, async (c) => {
+    const removesAdmin = !next.includes('admin');
+    const admins = removesAdmin ? await lockActiveAdmins(c) : null; // lock admins before the target row
+    if (admins && !admins.includes(req.admin.user_id)) return { status: 403, detail: 'admin role required' };
+    const { rows: [target] } = await c.query('SELECT * FROM users WHERE user_id = $1 FOR UPDATE', [id]);
+    if (!target) return { status: 404, detail: 'user not found' };
+    if (sameRoles(target.roles, next)) return { user: target };
+    if (removesAdmin && admins.includes(target.user_id) && admins.length <= 1) {
+      return { status: 409, detail: 'this is the last active admin; make someone else admin first' };
+    }
+    const { rows: [user] } = await c.query(
+      'UPDATE users SET roles = $2, updated_at = now() WHERE user_id = $1 RETURNING *', [id, next],
+    );
+    await audit(c, {
+      action: 'admin.roles_changed', actor: req.admin, target: user, ip: clientIp(req),
+      details: { before: target.roles, after: next },
+    });
+    return { user };
+  });
+  if (out.status) return problem(res, out.status, out.status === 404 ? 'Not Found' : out.status === 403 ? 'Forbidden' : 'Conflict', out.detail);
+  res.json(publicUser(out.user));
+}));
+
+// ---- Admin: user directory ----
+// GET /admin/users?q=&role=&status=active|disabled&limit=&offset=
+app.get('/admin/users', requireAdmin, wrap(async (req, res) => {
+  const { q, role, status } = req.query;
+  if (role !== undefined && !ROLES.includes(role)) return problem(res, 400, 'Bad Request', `role must be one of: ${ROLES.join(', ')}`);
+  if (status !== undefined && !['active', 'disabled'].includes(status)) {
+    return problem(res, 400, 'Bad Request', 'status must be active or disabled');
+  }
+  if (q !== undefined && (typeof q !== 'string' || q.length > 200)) return problem(res, 400, 'Bad Request', 'invalid q');
+  const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
+  const offset = Math.min(100000, Math.max(0, Number.parseInt(req.query.offset, 10) || 0));
+  // Escape LIKE wildcards so the search matches the text literally.
+  const like = q && q.trim() ? `%${q.trim().replace(/[\\%_]/g, '\\$&')}%` : null;
   const pool = await db();
   const { rows } = await pool.query(
-    'UPDATE users SET roles = $2, updated_at = now() WHERE user_id = $1 RETURNING *',
-    [id, [...new Set(roles)]],
+    `SELECT *, count(*) OVER () AS total FROM users
+     WHERE ($1::text IS NULL OR name ILIKE $1 OR email ILIKE $1)
+       AND ($2::text IS NULL OR $2 = ANY(roles))
+       AND ($3::boolean IS NULL OR disabled = $3)
+     ORDER BY created_at DESC, user_id
+     LIMIT $4 OFFSET $5`,
+    [like, role ?? null, status === undefined ? null : status === 'disabled', limit, offset],
   );
+  let total = rows[0] ? Number(rows[0].total) : 0;
+  if (!rows[0] && offset > 0) {
+    // Past the last page: count separately so the client still gets the right total.
+    const { rows: [c] } = await pool.query(
+      `SELECT count(*)::int AS n FROM users WHERE ($1::text IS NULL OR name ILIKE $1 OR email ILIKE $1)
+       AND ($2::text IS NULL OR $2 = ANY(roles)) AND ($3::boolean IS NULL OR disabled = $3)`,
+      [like, role ?? null, status === undefined ? null : status === 'disabled'],
+    );
+    total = c.n;
+  }
+  res.json({ items: rows.map(adminUser), total, limit, offset });
+}));
+
+app.get('/admin/users/:id', requireAdmin, wrap(async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return problem(res, 404, 'Not Found', 'user not found');
+  const pool = await db();
+  const { rows } = await pool.query('SELECT * FROM users WHERE user_id = $1', [req.params.id]);
   if (!rows[0]) return problem(res, 404, 'Not Found', 'user not found');
-  res.json(publicUser(rows[0]));
+  res.json(adminUser(rows[0]));
+}));
+
+// ---- Admin: suspend / reactivate an account ----
+// Body: { disabled: true|false, reason?: string }. A suspended account cannot sign in or edit its
+// profile, and admin routes refuse it at once. Tokens it already holds stay valid at other services
+// until they expire (at most 1 hour), because services only check the token's signature.
+app.patch('/admin/users/:id', requireAdmin, wrap(async (req, res) => {
+  const { id } = req.params;
+  const { disabled, reason } = req.body || {};
+  if (typeof disabled !== 'boolean') return problem(res, 400, 'Bad Request', 'disabled (true or false) is required');
+  if (reason !== undefined && (typeof reason !== 'string' || reason.length > 500)) {
+    return problem(res, 400, 'Bad Request', 'reason must be text of at most 500 characters');
+  }
+  if (!UUID_RE.test(id)) return problem(res, 404, 'Not Found', 'user not found');
+  if (disabled && id === req.admin.user_id) return problem(res, 409, 'Conflict', 'you cannot suspend your own account');
+  const pool = await db();
+  const out = await transaction(pool, async (c) => {
+    const admins = disabled ? await lockActiveAdmins(c) : null;
+    if (admins && !admins.includes(req.admin.user_id)) return { status: 403, detail: 'admin role required' };
+    const { rows: [target] } = await c.query('SELECT * FROM users WHERE user_id = $1 FOR UPDATE', [id]);
+    if (!target) return { status: 404, detail: 'user not found' };
+    if (target.disabled === disabled) return { user: target };
+    if (disabled && admins.includes(target.user_id) && admins.length <= 1) {
+      return { status: 409, detail: 'this is the last active admin' };
+    }
+    const { rows: [user] } = await c.query(
+      'UPDATE users SET disabled = $2, updated_at = now() WHERE user_id = $1 RETURNING *', [id, disabled],
+    );
+    await audit(c, {
+      action: disabled ? 'admin.account_disabled' : 'admin.account_enabled', actor: req.admin, target: user,
+      ip: clientIp(req), details: reason && reason.trim() ? { reason: reason.trim() } : {},
+    });
+    return { user };
+  });
+  if (out.status) return problem(res, out.status, out.status === 404 ? 'Not Found' : out.status === 403 ? 'Forbidden' : 'Conflict', out.detail);
+  res.json(adminUser(out.user));
+}));
+
+// ---- Admin: activity log ----
+// GET /admin/audit?category=admin|auth|account&action=&user=<id>&q=&before=<id>&limit=
+// Newest first. Pass the returned next_before to get the following page.
+const AUDIT_CATEGORIES = ['admin', 'auth', 'account', 'system'];
+app.get('/admin/audit', requireAdmin, wrap(async (req, res) => {
+  const { category, action, user, q } = req.query;
+  if (category !== undefined && !AUDIT_CATEGORIES.includes(category)) {
+    return problem(res, 400, 'Bad Request', `category must be one of: ${AUDIT_CATEGORIES.join(', ')}`);
+  }
+  if (action !== undefined && (typeof action !== 'string' || !/^[a-z_.]{1,64}$/.test(action))) {
+    return problem(res, 400, 'Bad Request', 'invalid action');
+  }
+  if (user !== undefined && !UUID_RE.test(user)) return problem(res, 400, 'Bad Request', 'user must be an account ID');
+  if (q !== undefined && (typeof q !== 'string' || q.length > 200)) return problem(res, 400, 'Bad Request', 'invalid q');
+  const before = req.query.before === undefined ? null : Number.parseInt(req.query.before, 10);
+  if (before !== null && !(before > 0)) return problem(res, 400, 'Bad Request', 'invalid before');
+  const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit, 10) || 50));
+  const like = q && q.trim() ? `%${q.trim().replace(/[\\%_]/g, '\\$&')}%` : null;
+  const pool = await db();
+  const { rows } = await pool.query(
+    `SELECT id, at, action, actor_id, actor_email, target_id, target_email, ip, details FROM audit_log
+     WHERE ($1::text IS NULL OR action LIKE $1 || '.%')
+       AND ($2::text IS NULL OR action = $2)
+       AND ($3::uuid IS NULL OR target_id = $3 OR actor_id = $3)
+       AND ($4::text IS NULL OR actor_email ILIKE $4 OR target_email ILIKE $4)
+       AND ($5::bigint IS NULL OR id < $5)
+     ORDER BY id DESC LIMIT $6`,
+    [category ?? null, action ?? null, user ?? null, like, before, limit + 1],
+  );
+  const more = rows.length > limit;
+  const items = rows.slice(0, limit).map((r) => ({ ...r, id: Number(r.id) }));
+  res.json({ items, next_before: more ? items[items.length - 1].id : null });
+}));
+
+// ---- Admin: overview numbers ----
+app.get('/admin/stats', requireAdmin, wrap(async (_req, res) => {
+  const pool = await db();
+  const { rows: [u] } = await pool.query(
+    `SELECT count(*)::int AS total,
+            count(*) FILTER (WHERE disabled)::int AS disabled,
+            count(*) FILTER (WHERE 'venue-manager' = ANY(roles))::int AS venue_managers,
+            count(*) FILTER (WHERE 'admin' = ANY(roles) AND NOT disabled)::int AS admins,
+            count(*) FILTER (WHERE created_at > now() - interval '1 day')::int AS new_24h,
+            count(*) FILTER (WHERE created_at > now() - interval '7 days')::int AS new_7d
+     FROM users`,
+  );
+  const { rows: [a] } = await pool.query(
+    `SELECT count(*) FILTER (WHERE action = 'auth.login')::int AS logins,
+            count(*) FILTER (WHERE action = 'auth.login_failed')::int AS failed
+     FROM audit_log WHERE at > now() - interval '1 day' AND action IN ('auth.login', 'auth.login_failed')`,
+  );
+  res.json({
+    users: { total: u.total, active: u.total - u.disabled, disabled: u.disabled, new_24h: u.new_24h, new_7d: u.new_7d },
+    roles: { client: u.total, 'venue-manager': u.venue_managers, admin: u.admins },
+    sign_ins_24h: { succeeded: a.logins, failed: a.failed },
+  });
 }));
 
 app.use((_req, res) => problem(res, 404, 'Not Found', 'no such route'));

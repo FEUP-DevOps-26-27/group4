@@ -44,13 +44,13 @@ These are fixed development values, not the AWS secrets.
 
 In Adminer the server is `db` (the container's name on the Docker network), not `localhost`. A desktop client runs outside Docker, so it uses `localhost:55432`. A step-by-step Adminer guide is in the [root README](../README.md#see-the-database-adminer).
 
-**Make a user admin** (the local version of the `grantRole` Lambda task):
+**Make a user admin** (the local version of `scripts/make-admin.sh`, which does this on AWS):
 
 ```bash
-docker compose exec db psql -U dcn_admin -d users -c "UPDATE users SET roles = '{client,admin}' WHERE lower(email) = lower('me@mail.com');"
+docker compose exec users node -e "require('./src/index.js').handler({task:'grantRole',email:'me@mail.com',add:['admin']}).then(console.log)"
 ```
 
-Then log in again: roles are read into the token at login.
+Then log in again: roles are read into the token at login. Roles are `client` (every account), `venue-manager` and `admin`; the database rejects anything else. See [Roles and access](../README.md#roles-and-access).
 
 ### What runs locally and what needs AWS
 

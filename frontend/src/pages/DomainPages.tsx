@@ -151,10 +151,9 @@ export function ReviewsPage() {
   );
 }
 
-// ---------------- Promoter studio (G2) ----------------
-export function PromoterPage() {
+// ---------------- Event studio (G2), for venue managers ----------------
+export function EventStudioPage() {
   const toast = useToast();
-  const [tab, setTab] = useState<'mine' | 'promoters'>('mine');
   const [creating, setCreating] = useState(false);
   const [version, setVersion] = useState(0);
   const [cancelling, setCancelling] = useState<string | null>(null);
@@ -179,15 +178,11 @@ export function PromoterPage() {
     <>
       <PageHeader
         eyebrow="G2 Events"
-        title="Promoter studio"
-        description="Publish events and keep track of the ones you run."
+        title="Event studio"
+        description="Publish events at your venues and keep track of the ones you run."
         actions={<Button icon={<CalendarPlus className="size-4" />} onClick={() => setCreating(true)}>New event</Button>}
       />
-      <div className="mb-5">
-        <Tabs value={tab} onChange={setTab} items={[{ value: 'mine', label: 'My events' }, { value: 'promoters', label: 'Promoters' }]} />
-      </div>
-      {tab === 'mine' ? (
-        <ResourceView
+      <ResourceView
           path="/me/events"
           owner="G2 Events"
           version={version}
@@ -200,10 +195,7 @@ export function PromoterPage() {
             )
           }
         />
-      ) : (
-        <ResourceView path="/promoters" owner="G2 Events" emptyTitle="No promoters" />
-      )}
-      <CreateEventDrawer open={creating} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); setVersion((v) => v + 1); setTab('mine'); }} />
+      <CreateEventDrawer open={creating} onClose={() => setCreating(false)} onCreated={() => { setCreating(false); setVersion((v) => v + 1); }} />
     </>
   );
 }
