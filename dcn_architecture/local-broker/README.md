@@ -4,7 +4,10 @@ Use this to build and test your messaging code on your own machine. It has the s
 exchanges and queue limits as the shared broker, so code that works here works there. Only the address and
 the password change.
 
-You need Docker. Copy this folder (or the whole repo), then:
+To also get the API Gateway and logins with real tokens, run `docker compose up -d --build` from the
+repository root instead: it starts this broker together with them (see the [main README](../../README.md)).
+
+For the broker alone you need Docker. Copy this folder (or the whole repo), then:
 
 ```bash
 docker compose up -d       # AMQP on localhost:5672, web UI on http://localhost:15672
@@ -48,6 +51,3 @@ Read the broker settings from environment variables, never from code, so only th
 
 The shared broker is only on during the integration week and the demo. Your service must not crash when the
 broker is unreachable: retry the connection in the background and keep working without it.
-
-If the broker exits right after starting with `.erlang.cookie: eacces` in `docker compose logs`, run
-`docker compose down -v` and start it again.

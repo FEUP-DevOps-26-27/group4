@@ -34,7 +34,8 @@ const trustAllHeaders = env.TRUST_IDENTITY_HEADERS === 'true';
 app.use((req, _res, next) => {
   const ev = req.apiGateway && req.apiGateway.event;
   const domain = String((ev && ev.requestContext && ev.requestContext.domainName) || '');
-  req.viaFunctionUrl = domain.includes('.lambda-url.');
+  // ACT_AS_FUNCTION_URL=true: the local "users-direct" container stands in for the Function URL (compose.yaml).
+  req.viaFunctionUrl = env.ACT_AS_FUNCTION_URL === 'true' || domain.includes('.lambda-url.');
   const viaGateway = trustAllHeaders || (Boolean(ev) && !req.viaFunctionUrl);
   req.callerId = viaGateway ? req.get('x-user-id') : undefined;
   const roles = viaGateway ? req.get('x-user-roles') : '';
