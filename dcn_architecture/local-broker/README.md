@@ -48,3 +48,6 @@ Read the broker settings from environment variables, never from code, so only th
 
 The shared broker is only on during the integration week and the demo. Your service must not crash when the
 broker is unreachable: retry the connection in the background and keep working without it.
+
+If the broker exits right after starting with `.erlang.cookie: eacces` in `docker compose logs`, run
+`docker compose down -v` and start it again.

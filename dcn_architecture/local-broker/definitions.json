@@ -3,16 +3,14 @@
   "users": [
     {
       "name": "dcn_admin",
-      "password_hash": "fUipAKnGyeZU2wsR+kpbzUi3UsbCGcMmWOwaxPvRdO5oXjWZ",
-      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "password": "local-dev-password",
       "tags": [
         "administrator"
       ]
     },
     {
       "name": "g1-reviews",
-      "password_hash": "1ADzGRZbf5w2Tc1bsDJnkmYM7A+6lx4YBgHWt6jk9INLE51h",
-      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "password": "local-g1-reviews-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -21,8 +19,7 @@
     },
     {
       "name": "g2-events",
-      "password_hash": "WMbFGyDzuCIXKYDgQvkP8DNqGOBiKkFPN7j84yLeTtcUm+f2",
-      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "password": "local-g2-events-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -31,8 +28,7 @@
     },
     {
       "name": "g3-ticketing",
-      "password_hash": "FcSto2I0LJ7u3DllpOMrkeBzC2Ua0SCDoohe/SkmURvZuL9Y",
-      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "password": "local-g3-ticketing-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -41,8 +37,7 @@
     },
     {
       "name": "g3-billing",
-      "password_hash": "rP94LwZCtJSl3/pw6dh28o8T2X+h4EJ0EnrRbOV8M7dG6Um0",
-      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "password": "local-g3-billing-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -51,8 +46,7 @@
     },
     {
       "name": "g5-places",
-      "password_hash": "fDk3U9sKZJPXL8bXvAbZQ/sitzIRDqb9mRenYDeWVujkK0tf",
-      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "password": "local-g5-places-password",
       "tags": [],
       "limits": {
         "max-connections": 10,

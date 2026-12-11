@@ -19,7 +19,7 @@
 // with the local passwords only. Needs no broker and no AWS access:
 //   node scripts/broker-setup.mjs --export-definitions local-broker/definitions.json
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 
 const env = process.env;
@@ -93,17 +93,11 @@ const queuePolicy = (g) => ({
 // ---- Local broker: definitions file ----
 const LOCAL_ADMIN_PASSWORD = 'local-dev-password'; // same as compose.yaml
 const localPassword = (user) => `local-${user}-password`;
-// RabbitMQ's rabbit_password_hashing_sha256: base64(salt + sha256(salt + password)). The salt comes from the
-// user name, so the file only changes when the setup does.
-function passwordHash(user, password) {
-  const salt = createHash('sha256').update(`dcn-local:${user}`).digest().subarray(0, 4);
-  const hash = createHash('sha256').update(Buffer.concat([salt, Buffer.from(password, 'utf8')])).digest();
-  return Buffer.concat([salt, hash]).toString('base64');
-}
 function definitions() {
+  // Plain local passwords (RabbitMQ hashes them when it loads the file). Hashes would look like real secrets
+  // to the secret scanner, and these passwords are published in local-broker/README.md anyway.
   const user = (name, password, tags, limits) => ({
-    name, password_hash: passwordHash(name, password), hashing_algorithm: 'rabbit_password_hashing_sha256',
-    tags: tags ? [tags] : [], ...(limits ? { limits } : {}),
+    name, password, tags: tags ? [tags] : [], ...(limits ? { limits } : {}),
   });
   return {
     rabbit_version: '3.13.7',
