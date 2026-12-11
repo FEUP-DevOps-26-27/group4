@@ -1,6 +1,7 @@
 // Local stand-in for the AWS HTTP API Gateway in lib/dcn-stack.ts.
 // It copies the same routes, the JWT authorizer (issuer, audience, expiry, RS256 via JWKS)
-// and the header mapping (strip client identity headers, set X-User-Id / X-User-Roles from the token).
+// and the header mapping (strip client identity headers everywhere; set X-User-Id / X-User-Roles from the
+// token only for the Users service, as other groups must read the user from the token itself).
 // If you change the routes there, change them here too.
 const http = require('http');
 const { createRemoteJWKSet, jwtVerify } = require('jose');
@@ -151,8 +152,11 @@ const server = http.createServer(async (req, res) => {
     if (secured) {
       const claims = await authorize(req);
       if (!claims) return reply(res, 401, 'Unauthorized');
-      headers['x-user-id'] = String(claims.sub);
-      if (claims.roles !== undefined) headers['x-user-roles'] = String(claims.roles);
+      // Only the Users service gets identity headers. Other groups get the token (Authorization) only.
+      if (upKey === 'users') {
+        headers['x-user-id'] = String(claims.sub);
+        if (claims.roles !== undefined) headers['x-user-roles'] = String(claims.roles);
+      }
     }
 
     const base = upstream[upKey];

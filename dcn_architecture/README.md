@@ -75,7 +75,7 @@ Use local for day-to-day development and demos. Deploy to AWS when other groups 
 | Amazon MQ (RabbitMQ) | `broker`, only with `--profile broker` (ports 5672, UI on 15672) | `rabbitmq:3.13-management` |
 | (no equivalent) | `adminer` (port 8081): web UI to browse and edit the database | `adminer:4` |
 
-The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**
+The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token for the Users service only. Other groups' routes get the token in `Authorization` and no `X-User-*` headers. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**
 
 To use different ports, set `DB_HOST_PORT` / `ADMINER_PORT`. Adminer only shows the **local** database: the AWS one is in a private network with no public access.
 
@@ -176,7 +176,7 @@ The budgets themselves are **not** in CDK: CloudFormation offers `AWS::Budgets::
 1. A client calls `POST /users/login` → API Gateway (public route) → Users Lambda → checks the bcrypt hash in Aurora → returns a **JWT** (RS256, 1 hour).
 2. The client calls a protected route (e.g. `POST /reservations`) with `Authorization: Bearer <JWT>`.
 3. API Gateway's **JWT authorizer** downloads the public keys from the Users service (`/.well-known/openid-configuration` and `/.well-known/jwks.json`), then checks signature, issuer, audience and expiry. Invalid → `401`.
-4. Gateway **removes** any client-sent `X-User-Id`, `X-User-Roles`, `X-Service-Name`, then **sets** `X-User-Id` (token `sub` claim) and `X-User-Roles` (token `roles` claim) and forwards to the owning service.
+4. Gateway **removes** any client-sent `X-User-Id`, `X-User-Roles`, `X-Service-Name`. For the Users service it then **sets** `X-User-Id` (token `sub` claim) and `X-User-Roles` (token `roles` claim). Other groups' services get only the token in `Authorization`: their URLs are public, so they verify the token and read the user and roles from it.
 5. `/bookings/*` and `/internal/*` are not routed at all (404).
 
 ### Abuse protection on register and login
