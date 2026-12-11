@@ -1,0 +1,485 @@
+openapi: 3.0.3
+info:
+  title: DCN Users Service (Group 4)
+  version: 1.0.0
+  description: |
+    Identity provider of the Event Management System. Registers users, authenticates them and
+    issues RS256-signed JWTs (valid 1 hour), and exposes the public keys the API Gateway uses to
+    validate tokens at the edge.
+
+    **Identity propagation.** On protected routes the Gateway validates the Bearer token, then sets
+    `X-User-Id` (token `sub`) and `X-User-Roles` (token `roles`, comma-separated). The service trusts
+    these headers only when the request came through the Gateway. Clients never send them: the
+    Gateway strips any client-supplied `X-User-Id`, `X-User-Roles` and `X-Service-Name`.
+
+    **Errors.** Errors produced by this service use `application/problem+json`. Errors produced by the
+    Gateway itself (for example 401 for a missing or invalid token) use the AWS default JSON body
+    `{"message": "Unauthorized"}`.
+  contact:
+    name: DCN Group 4
+servers:
+  - url: https://{apiId}.execute-api.eu-west-1.amazonaws.com
+    description: AWS API Gateway (HTTP API), the only public entry point
+    variables:
+      apiId:
+        default: example
+        description: API Gateway id, see the ApiUrl output of the DcnStack deployment
+
+tags:
+  - name: Authentication
+    description: Registration, login and public keys (public routes)
+  - name: Users
+    description: Profile and role management
+  - name: Keys
+    description: Discovery document and key set used by the Gateway's JWT authorizer
+
+paths:
+  /users/register:
+    post:
+      operationId: registerUser
+      tags: [Authentication]
+      summary: Register a new account
+      description: Creates a user with roles `["client"]`. Self-selection of other roles is not possible.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: User created (password hash is never returned)
+          headers:
+            Location:
+              description: URL of the new user
+              schema:
+                type: string
+                example: /users/550e8400-e29b-41d4-a716-446655440000
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /users/login:
+    post:
+      operationId: authenticateUser
+      tags: [Authentication]
+      summary: Log in and obtain a JWT
+      description: |
+        Verifies the password against the bcrypt hash and issues an RS256 JWT valid for one hour.
+        Claims: `sub` (user_id), `roles` (comma-separated string), `iss`, `aud`, `iat`, `exp`;
+        the header carries the `kid` of the signing key.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Token issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Invalid credentials, or the account is disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /users:
+    get:
+      operationId: getUserByEmail
+      tags: [Users]
+      summary: Look up a user by email (internal)
+      description: |
+        For service-to-service calls only. The route is public at the Gateway but the service
+        rejects any call without a valid `X-Service-Key`.
+      security:
+        - serviceKey: []
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema:
+            type: string
+            format: email
+      responses:
+        '200':
+          description: The user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /users/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      operationId: getUserProfile
+      tags: [Users]
+      summary: Get a user profile
+      description: Allowed for the account owner (Bearer token) or for an internal service (`X-Service-Key`).
+      security:
+        - bearerAuth: []
+        - serviceKey: []
+      responses:
+        '200':
+          description: The user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      operationId: updateUserProfile
+      tags: [Users]
+      summary: Update own name and/or email
+      description: Only the account owner may call this. At least one of `name` or `email` is required.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: The updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /users/{userId}/roles:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    patch:
+      operationId: updateUserRoles
+      tags: [Users]
+      summary: Replace a user's roles (admin only)
+      description: |
+        Requires the `admin` role. A new role only appears in tokens issued after the change;
+        tokens already issued keep their old roles until they expire (1 hour).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRolesRequest'
+      responses:
+        '200':
+          description: The updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /.well-known/openid-configuration:
+    get:
+      operationId: getOpenIdConfiguration
+      tags: [Keys]
+      summary: OIDC discovery document
+      description: Read by the Gateway's JWT authorizer to find the key set.
+      security: []
+      responses:
+        '200':
+          description: Discovery document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenIdConfiguration'
+
+  /.well-known/jwks.json:
+    get:
+      operationId: getJwks
+      tags: [Keys]
+      summary: Public keys (JWK Set)
+      description: Public RS256 key used to verify the tokens issued by `POST /users/login`. Does not touch the database.
+      security: []
+      responses:
+        '200':
+          description: JWK Set
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JwkSet'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: RS256 JWT from `POST /users/login`, validated at the Gateway.
+    serviceKey:
+      type: apiKey
+      in: header
+      name: X-Service-Key
+      description: Shared key for direct service-to-service calls (sent with `X-Service-Name`). Stored in SSM Parameter Store.
+
+  parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: Immutable UUID v4 of the user
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    Role:
+      type: string
+      enum: [client, promoter, venue-manager, admin]
+    User:
+      type: object
+      required: [user_id, name, email, roles]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        name:
+          type: string
+          example: Ada Lovelace
+        email:
+          type: string
+          format: email
+          example: ada@example.com
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/Role'
+          example: [client]
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: 8 to 72 bytes (bcrypt limit)
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+          description: RS256 JWT
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          example: 3600
+          description: Lifetime in seconds
+    UpdateProfileRequest:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        email:
+          type: string
+          format: email
+          maxLength: 254
+    UpdateRolesRequest:
+      type: object
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/Role'
+    OpenIdConfiguration:
+      type: object
+      required: [issuer, jwks_uri]
+      properties:
+        issuer:
+          type: string
+        jwks_uri:
+          type: string
+        response_types_supported:
+          type: array
+          items:
+            type: string
+        subject_types_supported:
+          type: array
+          items:
+            type: string
+        id_token_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+    JwkSet:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            required: [kty, kid, alg, use, n, e]
+            properties:
+              kty:
+                type: string
+                example: RSA
+              kid:
+                type: string
+              alg:
+                type: string
+                example: RS256
+              use:
+                type: string
+                example: sig
+              'n':
+                type: string
+              e:
+                type: string
+    Problem:
+      type: object
+      description: RFC 7807 problem details
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          example: about:blank
+        title:
+          type: string
+          example: Not Found
+        status:
+          type: integer
+          example: 404
+        detail:
+          type: string
+          example: user not found
+    GatewayError:
+      type: object
+      description: Error body generated by AWS API Gateway itself
+      properties:
+        message:
+          type: string
+          example: Unauthorized
+
+  responses:
+    BadRequest:
+      description: Invalid or missing input
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: |
+        No or invalid credentials. Returned by the Gateway (`application/json`) when the Bearer token
+        is missing, malformed or expired, and by the service (`application/problem+json`) when
+        identity or the service key is missing.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GatewayError'
+    Forbidden:
+      description: Authenticated, but not allowed (not the account owner, or missing the `admin` role)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: User or route not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Email already registered
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Unexpected error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'

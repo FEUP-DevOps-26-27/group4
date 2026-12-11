@@ -1,0 +1,7 @@
+extends:
+  - recommended
+rules:
+  # The two .well-known routes have no client-error case (no input, no auth, no DB access).
+  operation-4xx-response: off
+  # Academic project, no license to declare.
+  info-license: off
