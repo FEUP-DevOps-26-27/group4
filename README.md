@@ -14,7 +14,7 @@ The first start takes about a minute. `docker compose down` stops it, and `docke
 
 | What | Address | Login |
 |---|---|---|
-| API Gateway: same routes and token checks as our shared platform | http://localhost:8080 | Create an account with `POST /users/register` `{ "name", "email", "password" }`, then sign in with `POST /users/login` |
+| API Gateway: same routes and token checks as production | http://localhost:8080 | Create an account with `POST /users/register` `{ "name", "email", "password" }`, then sign in with `POST /users/login` |
 | Token keys (JWKS) | http://localhost:8080/.well-known/jwks.json | Tokens here have issuer `http://localhost:8080` |
 | RabbitMQ (AMQP) | `amqp://<user>:local-<user>-password@localhost:5672` | Your user, e.g. `g3-ticketing`: see the [broker README](dcn_architecture/local-broker/README.md) |
 | RabbitMQ web UI | http://localhost:15672 | `dcn_admin` / `local-dev-password` |
@@ -27,7 +27,7 @@ G5_URL=http://host.docker.internal:4005 docker compose up -d          # bash, ma
 $env:G5_URL="http://host.docker.internal:4005"; docker compose up -d  # PowerShell
 ```
 
-`GET http://localhost:8080/venues/42` with a token now reaches your service as `GET /venues/42`. A path on the address is kept, as on our shared platform: `G5_URL=http://host.docker.internal:4005/g5` gives `/g5/venues/42`. The other variables are `G1_URL`, `G2_URL`, `G3_TICKETING_URL` and `G3_BILLING_URL`. A route whose service is not set answers 503.
+`GET http://localhost:8080/venues/42` with a token now reaches your service as `GET /venues/42`. A path on the address is kept, as in production: `G5_URL=http://host.docker.internal:4005/g5` gives `/g5/venues/42`. The other variables are `G1_URL`, `G2_URL`, `G3_TICKETING_URL` and `G3_BILLING_URL`. A route whose service is not set answers 503.
 
 **Signing in** returns `{ "access_token": "<JWT>", "token_type": "Bearer", "expires_in": 3600 }`. Send the token as `Authorization: Bearer <JWT>`.
 
@@ -37,18 +37,18 @@ $env:G5_URL="http://host.docker.internal:4005"; docker compose up -d  # PowerShe
 docker compose exec users node -e "require('./src/index.js').handler({task:'grantRole',email:'you@example.org',add:['venue-manager']}).then(console.log)"
 ```
 
-The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) explains how to verify tokens and the broker rules, and gives the shared platform's addresses. The list of agreed events will be published there.
+The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) explains how to verify tokens and the broker rules, and gives the production addresses. The list of agreed events will be published there.
 
-**Switching to our shared platform.** When your service connects to the platform Group 4 runs (hosted on AWS) instead of this local copy, these settings change, wherever you host your own service. Keep them in environment variables:
+**Moving to production.** Production is the shared platform Group 4 runs on AWS. When your service connects to it instead of this local copy, these settings change, wherever you host your own service. Keep them in environment variables:
 
-| Setting | Local copy | Our shared platform |
+| Setting | Local copy | Production |
 |---|---|---|
 | Token issuer (`iss`) and JWKS | `http://localhost:8080` | the Gateway address |
 | Broker URL | `amqp://<user>:<password>@localhost:5672` | `amqps://<user>:<password>@<address>:5671` (TLS) |
 | Broker password | `local-<user>-password` | sent to your group privately |
 | Users lookup address and `X-Service-Key` | `http://localhost:8082`, `local-dev-service-key` | the Users service address, and a key sent privately |
 
-Also different on the shared platform: every route shares a limit of 20 requests a second (bursts of 40), each network can create only 5 accounts an hour, Group 4 grants the roles (send us the emails), and our Gateway must be able to reach your service at a public HTTPS address.
+Also different in production: every route shares a limit of 20 requests a second (bursts of 40), each network can create only 5 accounts an hour, Group 4 grants the roles (send us the emails), and our Gateway must be able to reach your service at a public HTTPS address.
 
 If a port is already in use on your machine, stop whatever uses it. The ports are 8080, 8081, 8082, 5672, 15672, 55432, 9090 (Prometheus) and 3001 (Grafana).
 
