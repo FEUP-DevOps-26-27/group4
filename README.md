@@ -39,7 +39,7 @@ docker compose exec users node -e "require('./src/index.js').handler({task:'gran
 
 The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) explains how to verify tokens and the broker rules, and gives the production addresses. The list of agreed events will be published there.
 
-**Moving to production.** Production is the shared platform Group 4 runs on AWS. When your service connects to it instead of this local copy, these settings change, wherever you host your own service. Keep them in environment variables:
+**Moving to production.** These settings change. Keep them in environment variables:
 
 | Setting | Local copy | Production |
 |---|---|---|
