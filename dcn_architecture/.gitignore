@@ -9,3 +9,4 @@ cdk.context.json
 cdk.out
 package-lock.json
 .env
+coverage

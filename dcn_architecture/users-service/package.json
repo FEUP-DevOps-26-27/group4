@@ -4,7 +4,9 @@
   "private": true,
   "main": "src/index.js",
   "scripts": {
-    "build": "esbuild src/index.js --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@aws-sdk/* --external:pg-native"
+    "build": "esbuild src/index.js --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@aws-sdk/* --external:pg-native",
+    "test": "jest",
+    "test:coverage": "jest --coverage"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -15,6 +17,16 @@
   },
   "devDependencies": {
     "@aws-sdk/client-ssm": "^3.700.0",
-    "esbuild": "^0.24.0"
+    "esbuild": "^0.24.0",
+    "jest": "^30.5.2",
+    "supertest": "^7.3.2"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "roots": ["<rootDir>/test"],
+    "collectCoverageFrom": ["src/**/*.js"],
+    "coverageThreshold": {
+      "global": { "statements": 50, "branches": 50, "functions": 50, "lines": 50 }
+    }
   }
 }
