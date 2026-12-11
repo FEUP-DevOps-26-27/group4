@@ -3,7 +3,7 @@
 set -euo pipefail
 
 P=/dcn/g4
-R=eu-west-1
+R=eu-north-1
 
 get() {
   aws ssm get-parameter \
@@ -26,3 +26,6 @@ npx cdk bootstrap \
 npx cdk deploy --all --require-approval never \
   --parameters DcnStack:DbPassword="$DB_PASSWORD" \
   --parameters DcnStack:MqPassword="$MQ_PASSWORD"
+
+# Budgets are created with the CLI (CloudFormation has them only in us-east-1, blocked by the SCP).
+bash "$(dirname "$0")/budgets.sh"

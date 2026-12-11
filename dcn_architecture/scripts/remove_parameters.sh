@@ -3,7 +3,7 @@
 set -euo pipefail
 
 P=/dcn/g4
-R=eu-west-1
+R=eu-north-1
 
 PARAMETERS=(
   jwt-private-key

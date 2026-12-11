@@ -22,15 +22,52 @@ const isStr = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.leng
 // ---- Identity ----
 // X-User-Id / X-User-Roles are trusted ONLY when the request came through API Gateway.
 // The Lambda Function URL is public, so identity headers from it are ignored.
+// TRUST_IDENTITY_HEADERS=true is for local runs only, where the service is reachable
+// exclusively through the local gateway (compose.yaml). Never set it on the Lambda.
+const trustAllHeaders = env.TRUST_IDENTITY_HEADERS === 'true';
 app.use((req, _res, next) => {
   const ev = req.apiGateway && req.apiGateway.event;
   const domain = String((ev && ev.requestContext && ev.requestContext.domainName) || '');
-  const viaGateway = Boolean(ev) && !domain.includes('.lambda-url.');
+  req.viaFunctionUrl = domain.includes('.lambda-url.');
+  const viaGateway = trustAllHeaders || (Boolean(ev) && !req.viaFunctionUrl);
   req.callerId = viaGateway ? req.get('x-user-id') : undefined;
   const roles = viaGateway ? req.get('x-user-roles') : '';
   req.callerRoles = roles ? roles.split(',').map((s) => s.trim()).filter(Boolean) : [];
   next();
 });
+
+// ---- Abuse protection for register / login ----
+// Browsers always send Origin on these POSTs and scripts on a web page cannot fake it, so another
+// website's frontend cannot use our login. Requests without Origin (curl, other servers) are allowed:
+// they could set any Origin they like, so requiring one would add nothing. Rate limits cover those.
+const allowedOrigins = (env.ALLOWED_ORIGINS || '')
+  .split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+if (allowedOrigins.length === 0) console.warn('ALLOWED_ORIGINS is empty: every browser origin is refused on register/login');
+
+const authEntry = (req, res, next) => {
+  // The Function URL is for service-to-service lookups only. Serving login/register there would
+  // bypass the gateway's per-route rate limits.
+  if (req.viaFunctionUrl) return problem(res, 404, 'Not Found', 'no such route');
+  const origin = req.get('origin');
+  if (origin !== undefined && !allowedOrigins.includes(origin)) {
+    return problem(res, 403, 'Forbidden', 'this origin is not allowed to use the login service');
+  }
+  return next();
+};
+
+// Accounts created per client IP address within a sliding window (rows are deleted after a day).
+const SIGNUP_LIMIT = Number(env.SIGNUP_LIMIT_PER_IP || 5);
+const SIGNUP_WINDOW_MIN = Number(env.SIGNUP_WINDOW_MINUTES || 60);
+
+// On AWS the gateway (or Function URL) reports the caller's IP in the event and it cannot be spoofed.
+// Locally the gateway overwrites X-Forwarded-For with the socket address.
+function clientIp(req) {
+  const ev = req.apiGateway && req.apiGateway.event;
+  const ip = ev && ev.requestContext && ev.requestContext.http && ev.requestContext.http.sourceIp;
+  if (ip) return ip;
+  if (trustAllHeaders && req.get('x-forwarded-for')) return req.get('x-forwarded-for').split(',')[0].trim();
+  return req.socket.remoteAddress || 'unknown';
+}
 
 async function isInternal(req) {
   const key = req.get('x-service-key');
@@ -54,20 +91,36 @@ app.get('/.well-known/openid-configuration', (_req, res) => {
 app.get('/.well-known/jwks.json', wrap(async (_req, res) => res.json((await secrets()).jwks)));
 
 // ---- registerUser ----
-app.post('/users/register', wrap(async (req, res) => {
+app.post('/users/register', authEntry, wrap(async (req, res) => {
   const { name, email, password } = req.body || {};
   if (!isStr(name, 200)) return problem(res, 400, 'Bad Request', 'name is required');
   if (!isStr(email, 254) || !EMAIL_RE.test(email)) return problem(res, 400, 'Bad Request', 'valid email is required');
   if (typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 72) {
     return problem(res, 400, 'Bad Request', 'password must be 8-72 bytes');
   }
-  const hash = await bcrypt.hash(password, 10);
   const pool = await db();
+  const ip = clientIp(req);
+  await pool.query(`DELETE FROM signups WHERE created_at < now() - interval '1 day'`);
+  const { rows: [recent] } = await pool.query(
+    `SELECT count(*)::int AS n,
+            ceil(extract(epoch FROM min(created_at) + make_interval(mins => $2) - now()))::int AS retry_after
+     FROM signups WHERE ip = $1 AND created_at > now() - make_interval(mins => $2)`,
+    [ip, SIGNUP_WINDOW_MIN],
+  );
+  if (recent.n >= SIGNUP_LIMIT) {
+    res.set('Retry-After', String(Math.max(1, recent.retry_after || 60)));
+    return problem(res, 429, 'Too Many Requests', 'too many accounts created from this network; try again later');
+  }
+  const hash = await bcrypt.hash(password, 10);
   try {
+    // One statement: the signup is only counted if the account was really created.
     const { rows } = await pool.query(
-      `INSERT INTO users (user_id, name, email, password_hash, roles)
-       VALUES ($1, $2, $3, $4, ARRAY['client']) RETURNING *`,
-      [crypto.randomUUID(), name.trim(), email.trim(), hash],
+      `WITH u AS (
+         INSERT INTO users (user_id, name, email, password_hash, roles)
+         VALUES ($1, $2, $3, $4, ARRAY['client']) RETURNING *
+       ), s AS (INSERT INTO signups (ip) SELECT $5 FROM u)
+       SELECT * FROM u`,
+      [crypto.randomUUID(), name.trim(), email.trim(), hash, ip],
     );
     res.status(201).location(`/users/${rows[0].user_id}`).json(publicUser(rows[0]));
   } catch (e) {
@@ -77,7 +130,7 @@ app.post('/users/register', wrap(async (req, res) => {
 }));
 
 // ---- authenticateUser ----
-app.post('/users/login', wrap(async (req, res) => {
+app.post('/users/login', authEntry, wrap(async (req, res) => {
   const { email, password } = req.body || {};
   if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
     return problem(res, 400, 'Bad Request', 'email and password are required');

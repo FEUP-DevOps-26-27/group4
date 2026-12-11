@@ -2,6 +2,9 @@
 import * as cdk from 'aws-cdk-lib';
 import { DcnStack } from '../lib/dcn-stack';
 import { BudgetStack } from '../lib/budget-stack';
+import { FrontendStack } from '../lib/frontend-stack';
+import * as fs from 'fs';
+import * as path from 'path';
 import 'dotenv/config'
 
 const app = new cdk.App();
@@ -12,10 +15,17 @@ const env = { account: process.env.AWS_ACCOUNT, region: process.env.AWS_REGION }
 
 const dcn = new DcnStack(app, 'DcnStack', { env, alertEmail: email });
 // Cross-stack references (function name, API id) already make DcnBudgetStack depend on DcnStack.
+// Kill switch only; the budgets are created by scripts/budgets.sh (see lib/budget-stack.ts).
 new BudgetStack(app, 'DcnBudgetStack', {
   env,
-  email,
-  limitUsd: Number(app.node.tryGetContext('budgetLimitUsd') ?? 1),
   usersFunctionName: dcn.usersFn.functionName,
   apiId: dcn.httpApi.apiId,
 });
+
+// Website (S3 + CloudFront). Only added when the frontend has been built, so backend-only runs
+// (CI, ci.sh) work without it; a stack missing from the app is left alone by `cdk deploy --all`.
+// Build and deploy it with: bash scripts/deploy-frontend.sh
+const distPath = path.resolve(app.node.tryGetContext('frontendDist') ?? '../frontend/dist');
+if (fs.existsSync(path.join(distPath, 'index.html'))) {
+  new FrontendStack(app, 'DcnFrontendStack', { env, distPath });
+}

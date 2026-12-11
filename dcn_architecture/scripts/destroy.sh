@@ -2,7 +2,7 @@
 # Destroys all AWS CDK stacks in the configured region.
 set -euo pipefail
 
-R=eu-west-1
+R=eu-north-1
 
 echo "This will destroy ALL CDK stacks in region $R."
 echo "AWS Account: $(aws sts get-caller-identity --query Account --output text)"
@@ -15,6 +15,7 @@ if [[ "$CONFIRM" != "y" && "$CONFIRM" != "Y" ]]; then
   exit 0
 fi
 
+bash "$(dirname "$0")/budgets.sh" --delete
 npx cdk destroy --all
 
-echo "All CDK stacks destroyed."
+echo "All budgets and CDK stacks destroyed."
