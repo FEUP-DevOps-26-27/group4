@@ -252,7 +252,7 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 | Signup limit per IP | `SIGNUP_LIMIT_PER_IP` (5) and `SIGNUP_WINDOW_MINUTES` (60) in the Lambda environment |
 | Lambda size / timeout / runtime | 512 MB, 30 s, Node.js 20, ARM64 |
 | Aurora capacity | `serverlessV2MinCapacity: 0`, `serverlessV2MaxCapacity: 1` |
-| Broker | `mq.t3.micro`, RabbitMQ `3.13`, `SINGLE_INSTANCE` |
+| Broker | `mq.m7g.medium`, RabbitMQ `3.13`, `SINGLE_INSTANCE` (off unless `brokerEnabled` is true) |
 | Alarm thresholds | `UsersErrors` ≥ 1 error / 5 min, `Api5xx` ≥ 5 / 5 min |
 | Log retention | 1 week |
 
@@ -347,27 +347,15 @@ It creates the five monthly budgets with the AWS CLI, using `budgetEmail` and `b
    `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `SSM_DB_PASSWORD`, `SSM_JWT_PRIVATE_KEY`, `SSM_SERVICE_KEY`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_EXPIRES_IN`.
    The app must serve the two `/.well-known/` routes, put `iss = JWT_ISSUER`, `aud = JWT_AUDIENCE`, `sub = user_id` and `roles = "a,b"` (comma-separated string) in each token, and verify `X-Service-Key` on internal calls.
 2. **Create the database tables.** CDK creates the empty `users` database only. Run your migrations from the Lambda (the DB is in a private network and not reachable from your laptop).
-3. **Share broker access** with the other groups: endpoint from `BrokerAmqpEndpoint`, user `dcn_admin`, password:
-   ```bash
-   aws ssm get-parameter --region eu-north-1 --name /dcn/g4/mq-password --with-decryption --query Parameter.Value --output text
-   ```
-   The broker is publicly reachable (so other groups can connect), which is why the password is long and random.
+3. **Broker.** It is off by default (`"brokerEnabled": false`) and only turned on for the integration week and the demo. Until then, groups develop against [`local-broker/`](local-broker/), a local copy with the same setup (`docker compose up -d`). To turn the broker on: set `"brokerEnabled": true`, deploy, run `bash scripts/broker-setup.sh` (creates one user per group service; passwords in SSM at `/dcn/g4/mq-users/<user>`, kept across rebuilds), and send each group its user, password and the new `BrokerAmqpEndpoint`. Never share `dcn_admin`. After changing the setup in `broker-setup.mjs`, regenerate the local copy: `node scripts/broker-setup.mjs --export-definitions local-broker/definitions.json`.
 4. **Fill in the other groups' URLs** in `cdk.json` and redeploy.
 
 ---
 
 ## Cost control
 
-* Costs depend on the account: new accounts receive AWS credits that cover these services for a limited time; older accounts pay normal rates. Check **Billing → Free Tier** in the console.
-* Likely paid items: **Aurora Serverless v2** (free while paused at 0 ACU, but not part of the always-free tier), the **SSM VPC endpoint** (~$7/month), and **Amazon MQ** after any free period.
-* **Budgets** email you at 50/80/100 % of `budgetLimitUsd`.
-* At **100 % actual total spend**, the **kill switch** sets the Users Lambda's reserved concurrency to 0 and the API throttle to 0. It does **not** stop Aurora or the broker. To re-enable the API afterwards:
-  ```bash
-  aws lambda delete-function-concurrency --function-name <UsersFn name>
-  aws apigatewayv2 update-stage --api-id <api id> --stage-name '$default' \
-    --default-route-settings ThrottlingRateLimit=20,ThrottlingBurstLimit=40
-  ```
-  (Find the names in the console under Lambda / API Gateway.)
+* Budgets: `bash scripts/budgets.sh` (run once after deploying `DcnBudgetStack`; `--delete` removes them).
+* The kill switch (`lib/budget-stack.ts`, `lib/kill-switch/`) shuts the stack down if costs or usage run away. Confirm the SNS subscription email after the first deploy. Recovery steps are kept privately by the team.
 * When you finish the course, run `bash scripts/destroy.sh` to stop all charges.
 
 ---

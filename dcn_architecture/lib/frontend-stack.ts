@@ -17,6 +17,8 @@ export interface FrontendStackProps extends cdk.StackProps {
  * "frontendOrigins" in cdk.json, which sets CORS on the gateway and the Users service origin check.
  */
 export class FrontendStack extends cdk.Stack {
+  /** The distribution's comment: the kill switch and its website watcher find the distribution by it. */
+  static readonly COMMENT = 'DCN G4 frontend';
   public readonly distribution: cloudfront.Distribution;
 
   constructor(scope: Construct, id: string, props: FrontendStackProps) {
@@ -37,7 +39,7 @@ export class FrontendStack extends cdk.Stack {
     });
 
     this.distribution = new cloudfront.Distribution(this, 'SiteDistribution', {
-      comment: 'DCN G4 frontend',
+      comment: FrontendStack.COMMENT,
       defaultRootObject: 'index.html',
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(bucket),
