@@ -1,0 +1,201 @@
+// Sets up the shared RabbitMQ broker for the other groups, through its management HTTP API.
+// Safe to run again: every step sets the same final state (users, permissions, exchanges, policies, limits).
+//
+// Usually run through scripts/broker-setup.sh (AWS) or as below (local, `docker compose --profile broker up -d`):
+//   BROKER_API=http://localhost:15672 BROKER_ADMIN_PASSWORD=local-dev-password PASSWORD_STORE=local \
+//     node scripts/broker-setup.mjs [--dry-run]
+//
+// Environment:
+//   BROKER_API             management URL (AWS: the broker's console URL; local: http://localhost:15672)
+//   BROKER_ADMIN_USER      default dcn_admin
+//   BROKER_ADMIN_PASSWORD  admin password
+//   PASSWORD_STORE         "ssm": each group's password is kept in SSM Parameter Store at
+//                          /dcn/g4/mq-users/<user> (created on first run, then reused; never printed).
+//                          "local": fixed passwords local-<user>-password, for the local broker only.
+//   QUEUE_MAX_LENGTH, QUEUE_MAX_BYTES, QUEUE_TTL_MS, USER_MAX_CONNECTIONS, USER_MAX_CHANNELS
+//                          override the limits below (used by the local tests).
+//
+// Local broker for the other groups (local-broker/): writes the same setup as a RabbitMQ definitions file,
+// with the local passwords only. Needs no broker and no AWS access:
+//   node scripts/broker-setup.mjs --export-definitions local-broker/definitions.json
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+
+const env = process.env;
+const DRY = process.argv.includes('--dry-run');
+const exportAt = process.argv.indexOf('--export-definitions');
+const EXPORT = exportAt === -1 ? null : process.argv[exportAt + 1];
+const API = (env.BROKER_API || '').replace(/\/+$/, '');
+const ADMIN = env.BROKER_ADMIN_USER || 'dcn_admin';
+const STORE = env.PASSWORD_STORE || 'ssm';
+const REGION = env.AWS_REGION || 'eu-north-1';
+const VHOST = '/';
+if (exportAt !== -1 && !EXPORT) throw new Error('Usage: --export-definitions <file>');
+if (!EXPORT && (!API || !env.BROKER_ADMIN_PASSWORD)) throw new Error('Set BROKER_API and BROKER_ADMIN_PASSWORD');
+if (!['ssm', 'local'].includes(STORE)) throw new Error('PASSWORD_STORE must be ssm or local');
+
+// One user per group service. "prefix" names its queues (<prefix>.<purpose>, and <prefix>.<purpose>.dlq);
+// "owns" are the exchanges it publishes to. Every agreed exchange can be read (bound to) by everyone.
+// Each group also gets a dead-letter exchange <prefix>.dlx (direct). A queue declared with
+// x-dead-letter-exchange=<prefix>.dlx and x-dead-letter-routing-key=<queue> sends rejected messages there,
+// and the group binds <queue>.dlq to it with routing key <queue>. (Dead-lettering through the default
+// exchange would need write access to it, which would let a group publish into any queue by name.)
+const GROUPS = [
+  { user: 'g1-reviews', prefix: 'g1', owns: ['reviews'] },
+  { user: 'g2-events', prefix: 'g2', owns: ['events'] },
+  { user: 'g3-ticketing', prefix: 'g3.ticketing', owns: ['ticketing.events'] },
+  { user: 'g3-billing', prefix: 'g3.billing', owns: ['billing.events'] },
+  { user: 'g5-places', prefix: 'g5', owns: ['places'] },
+];
+const LOGS = 'system.logs'; // every service publishes its log events here; only we read it
+const EXCHANGES = [
+  ...[...GROUPS.flatMap((g) => g.owns), LOGS].map((name) => ({ name, type: 'topic' })),
+  ...GROUPS.map((g) => ({ name: `${g.prefix}.dlx`, type: 'direct' })),
+];
+
+// Queue rules, one policy per group. RabbitMQ applies only the highest-priority policy to a queue, so
+// these replace Amazon MQ's default (max-length 500000) for group queues and must set their own limit.
+const LIMITS = {
+  maxLength: Number(env.QUEUE_MAX_LENGTH || 10000), // messages per queue
+  maxBytes: Number(env.QUEUE_MAX_BYTES || 50 * 1024 * 1024), // 50 MB per queue
+  ttlMs: Number(env.QUEUE_TTL_MS || 7 * 24 * 3600 * 1000), // unread messages are dropped after 7 days
+  maxConnections: Number(env.USER_MAX_CONNECTIONS || 10), // per group user (the broker allows 100 in total)
+  maxChannels: Number(env.USER_MAX_CHANNELS || 50), // per group user
+};
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const anyOf = (names) => `^(${names.join('|')})$`;
+const own = (g) => `${esc(g.prefix)}\\..+`;
+
+// configure: declare/delete its own queues and own exchanges. Other exchanges already exist (this script
+//            creates them), so consumers check them with a passive declare instead of declaring them.
+// write:     publish to its own exchanges and the logs exchange; bind its own queues (needs write on the queue).
+// read:      consume its own queues; bind them to any agreed exchange (needs read on the exchange).
+const permissionsOf = (g) => ({
+  configure: anyOf([own(g), ...g.owns.map(esc)]),
+  write: anyOf([own(g), ...g.owns.map(esc), esc(LOGS)]),
+  read: anyOf([own(g), ...GROUPS.flatMap((x) => x.owns).map(esc)]),
+});
+
+const queuePolicy = (g) => ({
+  pattern: `^${esc(g.prefix)}\\.`,
+  'apply-to': 'queues',
+  priority: 10,
+  definition: {
+    'max-length': LIMITS.maxLength,
+    'max-length-bytes': LIMITS.maxBytes,
+    overflow: 'reject-publish',
+    'message-ttl': LIMITS.ttlMs,
+  },
+});
+
+// ---- Local broker: definitions file ----
+const LOCAL_ADMIN_PASSWORD = 'local-dev-password'; // same as compose.yaml
+const localPassword = (user) => `local-${user}-password`;
+// RabbitMQ's rabbit_password_hashing_sha256: base64(salt + sha256(salt + password)). The salt comes from the
+// user name, so the file only changes when the setup does.
+function passwordHash(user, password) {
+  const salt = createHash('sha256').update(`dcn-local:${user}`).digest().subarray(0, 4);
+  const hash = createHash('sha256').update(Buffer.concat([salt, Buffer.from(password, 'utf8')])).digest();
+  return Buffer.concat([salt, hash]).toString('base64');
+}
+function definitions() {
+  const user = (name, password, tags, limits) => ({
+    name, password_hash: passwordHash(name, password), hashing_algorithm: 'rabbit_password_hashing_sha256',
+    tags: tags ? [tags] : [], ...(limits ? { limits } : {}),
+  });
+  return {
+    rabbit_version: '3.13.7',
+    users: [
+      user(ADMIN, LOCAL_ADMIN_PASSWORD, 'administrator'),
+      ...GROUPS.map((g) => user(g.user, localPassword(g.user), '',
+        { 'max-connections': LIMITS.maxConnections, 'max-channels': LIMITS.maxChannels })),
+    ],
+    vhosts: [{ name: VHOST }],
+    permissions: [
+      { user: ADMIN, vhost: VHOST, configure: '.*', write: '.*', read: '.*' },
+      ...GROUPS.map((g) => ({ user: g.user, vhost: VHOST, ...permissionsOf(g) })),
+    ],
+    exchanges: EXCHANGES.map(({ name, type }) => ({
+      name, vhost: VHOST, type, durable: true, auto_delete: false, internal: false, arguments: {},
+    })),
+    policies: GROUPS.map((g) => ({ vhost: VHOST, name: `dcn-${g.user}`, ...queuePolicy(g) })),
+    queues: [],
+    bindings: [],
+  };
+}
+if (EXPORT) {
+  writeFileSync(EXPORT, JSON.stringify(definitions(), null, 2) + '\n');
+  console.log(`Wrote ${EXPORT}: ${GROUPS.length} group users (local passwords), ${EXCHANGES.length} exchanges, ${GROUPS.length} queue policies.`);
+  process.exit(0);
+}
+
+const auth = 'Basic ' + Buffer.from(`${ADMIN}:${env.BROKER_ADMIN_PASSWORD}`).toString('base64');
+const v = encodeURIComponent(VHOST);
+async function api(method, path, body) {
+  const res = await fetch(`${API}/api/${path}`, {
+    method,
+    headers: { authorization: auth, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (method === 'GET' && res.status === 404) return null;
+  if (!res.ok) throw new Error(`${method} /api/${path}: ${res.status} ${await res.text()}`);
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+// ---- Passwords ----
+const ssmName = (user) => `/dcn/g4/mq-users/${user}`;
+const aws = (args) => execFileSync('aws', [...args, '--region', REGION], {
+  encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, MSYS_NO_PATHCONV: '1' },
+}).trim();
+function passwordFor(user) {
+  if (STORE === 'local') return { password: localPassword(user), created: false };
+  try {
+    return { password: aws(['ssm', 'get-parameter', '--name', ssmName(user), '--with-decryption', '--query', 'Parameter.Value', '--output', 'text']), created: false };
+  } catch (e) {
+    if (!String(e.stderr).includes('ParameterNotFound')) throw e;
+    const password = randomBytes(24).toString('base64url');
+    if (!DRY) aws(['ssm', 'put-parameter', '--name', ssmName(user), '--type', 'SecureString', '--value', password]);
+    return { password, created: true };
+  }
+}
+
+// ---- Steps ----
+const plan = [];
+async function step(label, method, path, body) {
+  plan.push(label);
+  if (!DRY) await api(method, path, body);
+}
+
+async function main() {
+  const overview = await api('GET', 'overview');
+  console.log(`Broker: RabbitMQ ${overview.rabbitmq_version} at ${API}${DRY ? ' (dry run: nothing is changed)' : ''}`);
+
+  for (const { name, type } of EXCHANGES) {
+    const existing = await api('GET', `exchanges/${v}/${encodeURIComponent(name)}`);
+    if (existing && (existing.type !== type || !existing.durable)) {
+      throw new Error(`Exchange ${name} exists as ${existing.type}${existing.durable ? '' : ', not durable'}: expected a durable ${type} exchange. Fix it by hand.`);
+    }
+    if (!existing) await step(`create exchange ${name} (${type}, durable)`, 'PUT', `exchanges/${v}/${encodeURIComponent(name)}`, { type, durable: true, auto_delete: false, internal: false, arguments: {} });
+  }
+
+  for (const g of GROUPS) {
+    const { password, created } = passwordFor(g.user);
+    const exists = Boolean(await api('GET', `users/${encodeURIComponent(g.user)}`));
+    await step(`${exists ? 'update' : 'create'} user ${g.user}${created ? ' (new password saved in SSM)' : ''}`,
+      'PUT', `users/${encodeURIComponent(g.user)}`, { password, tags: '' });
+    await step(`set permissions for ${g.user}`, 'PUT', `permissions/${v}/${encodeURIComponent(g.user)}`, permissionsOf(g));
+    await step(`set limits for ${g.user}: ${LIMITS.maxConnections} connections, ${LIMITS.maxChannels} channels`,
+      'PUT', `user-limits/${encodeURIComponent(g.user)}/max-connections`, { value: LIMITS.maxConnections });
+    if (!DRY) await api('PUT', `user-limits/${encodeURIComponent(g.user)}/max-channels`, { value: LIMITS.maxChannels });
+    await step(`set queue policy for ${g.prefix}.*`, 'PUT', `policies/${v}/${encodeURIComponent(`dcn-${g.user}`)}`, queuePolicy(g));
+  }
+
+  for (const line of plan) console.log(`${DRY ? 'would ' : ''}${line}`);
+  console.log(DRY ? 'Dry run finished.' : `Done. ${GROUPS.length} group users, ${EXCHANGES.length} exchanges.`);
+  if (STORE === 'ssm' && !DRY) console.log(`Passwords: SSM Parameter Store, ${ssmName('<user>')} (SecureString, ${REGION}).`);
+}
+
+main().catch((e) => { console.error(e.message); process.exit(1); });
