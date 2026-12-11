@@ -12,6 +12,9 @@ info:
     these headers only when the request came through the Gateway. Clients never send them: the
     Gateway strips any client-supplied `X-User-Id`, `X-User-Roles` and `X-Service-Name`.
 
+    **Roles.** Every account has `client`; an admin can add `venue-manager` and `admin`. Roles are
+    stored and put in tokens in the order client, venue-manager, admin.
+
     **Errors.** Errors produced by this service use `application/problem+json`. Errors produced by the
     Gateway itself (for example 401 for a missing or invalid token) use the AWS default JSON body
     `{"message": "Unauthorized"}`.
@@ -30,6 +33,8 @@ tags:
     description: Registration, login and public keys (public routes)
   - name: Users
     description: Profile and role management
+  - name: Admin
+    description: Account directory, suspensions, activity log and statistics (admin only)
   - name: Keys
     description: Discovery document and key set used by the Gateway's JWT authorizer
 
@@ -62,8 +67,21 @@ paths:
                 $ref: '#/components/schemas/User'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/OriginNotAllowed'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          description: Too many accounts created from this IP address recently
+          headers:
+            Retry-After:
+              description: Seconds until another account can be created
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -74,8 +92,9 @@ paths:
       summary: Log in and obtain a JWT
       description: |
         Verifies the password against the bcrypt hash and issues an RS256 JWT valid for one hour.
-        Claims: `sub` (user_id), `roles` (comma-separated string), `iss`, `aud`, `iat`, `exp`;
-        the header carries the `kid` of the signing key.
+        Claims: `sub` (user_id), `roles` (comma-separated string, e.g. `client,venue-manager`), `iss`,
+        `aud`, `iat`, `exp`; the header carries the `kid` of the signing key. Successful and failed
+        sign-ins are recorded in the activity log; a failed one always gets the same answer.
       security: []
       requestBody:
         required: true
@@ -98,6 +117,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '403':
+          $ref: '#/components/responses/OriginNotAllowed'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -201,8 +222,13 @@ paths:
       tags: [Users]
       summary: Replace a user's roles (admin only)
       description: |
-        Requires the `admin` role. A new role only appears in tokens issued after the change;
-        tokens already issued keep their old roles until they expire (1 hour).
+        Sets the account's complete role list. `client` is always kept, duplicates are removed and the
+        list is stored in canonical order, so `[]` leaves only `client`. The change is recorded in the
+        activity log.
+
+        Requires an `admin` token **and** an account that is still an active admin in the database, so a
+        demoted or suspended admin loses access at once. A new role only appears in tokens issued after
+        the change; tokens already issued keep their old roles until they expire (1 hour).
       security:
         - bearerAuth: []
       requestBody:
@@ -213,7 +239,7 @@ paths:
               $ref: '#/components/schemas/UpdateRolesRequest'
       responses:
         '200':
-          description: The updated user
+          description: The updated user (also returned unchanged if the roles were already the same)
           content:
             application/json:
               schema:
@@ -226,6 +252,214 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: An admin tried to remove their own admin role, or the last active admin would be removed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/users:
+    get:
+      operationId: listUsers
+      tags: [Admin]
+      summary: Search the account directory (admin only)
+      description: Newest accounts first. `q` matches name or email, as plain text (no wildcards).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+            maxLength: 200
+        - name: role
+          in: query
+          schema:
+            $ref: '#/components/schemas/Role'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, disabled]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 100000
+            default: 0
+      responses:
+        '200':
+          description: One page of accounts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/users/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      operationId: getUserAsAdmin
+      tags: [Admin]
+      summary: Get any account, with its status (admin only)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      operationId: setUserDisabled
+      tags: [Admin]
+      summary: Suspend or reactivate an account (admin only)
+      description: |
+        A suspended account cannot sign in or edit its profile, and admin routes refuse it at once.
+        Tokens it already holds stay valid at other services until they expire (at most 1 hour).
+        The change and the optional reason are recorded in the activity log.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetDisabledRequest'
+      responses:
+        '200':
+          description: The account (also returned unchanged if it was already in that state)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: An admin tried to suspend their own account, or the last active admin would be suspended
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/audit:
+    get:
+      operationId: listAuditLog
+      tags: [Admin]
+      summary: Read the activity log (admin only)
+      description: |
+        Newest first. To get the next page, pass the returned `next_before` as `before`.
+        Sign-in events are kept 90 days; admin actions are kept.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: category
+          in: query
+          description: Action prefix
+          schema:
+            type: string
+            enum: [admin, auth, account, system]
+        - name: action
+          in: query
+          description: Exact action, e.g. `admin.roles_changed`
+          schema:
+            type: string
+            pattern: '^[a-z_.]{1,64}$'
+        - name: user
+          in: query
+          description: Entries where this account is the actor or the target
+          schema:
+            type: string
+            format: uuid
+        - name: q
+          in: query
+          description: Matches the actor's or target's email, as plain text
+          schema:
+            type: string
+            maxLength: 200
+        - name: before
+          in: query
+          description: Only entries with a smaller id
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: One page of entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /admin/stats:
+    get:
+      operationId: getAdminStats
+      tags: [Admin]
+      summary: Account and sign-in numbers (admin only)
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current numbers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminStats'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -287,7 +521,7 @@ components:
   schemas:
     Role:
       type: string
-      enum: [client, promoter, venue-manager, admin]
+      enum: [client, venue-manager, admin]
     User:
       type: object
       required: [user_id, name, email, roles]
@@ -367,9 +601,135 @@ components:
       properties:
         roles:
           type: array
-          minItems: 1
+          description: The complete role list; `client` is added if missing
           items:
             $ref: '#/components/schemas/Role'
+          example: [client, venue-manager]
+    AdminUser:
+      allOf:
+        - $ref: '#/components/schemas/User'
+        - type: object
+          required: [disabled, created_at, updated_at]
+          properties:
+            disabled:
+              type: boolean
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
+    AdminUserPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+        total:
+          type: integer
+          description: Matching accounts across all pages
+        limit:
+          type: integer
+        offset:
+          type: integer
+    SetDisabledRequest:
+      type: object
+      required: [disabled]
+      properties:
+        disabled:
+          type: boolean
+          description: true suspends the account, false reactivates it
+        reason:
+          type: string
+          maxLength: 500
+          description: Stored in the activity log
+    AuditEntry:
+      type: object
+      required: [id, at, action, details]
+      properties:
+        id:
+          type: integer
+        at:
+          type: string
+          format: date-time
+        action:
+          type: string
+          description: |
+            `auth.register`, `auth.login`, `auth.login_failed`, `account.updated`,
+            `admin.roles_changed`, `admin.account_disabled`, `admin.account_enabled` or `system.*`
+          example: admin.roles_changed
+        actor_id:
+          type: string
+          format: uuid
+          nullable: true
+        actor_email:
+          type: string
+          nullable: true
+        target_id:
+          type: string
+          format: uuid
+          nullable: true
+        target_email:
+          type: string
+          nullable: true
+        ip:
+          type: string
+          nullable: true
+        details:
+          type: object
+          additionalProperties: true
+          description: 'Depends on the action, e.g. `{"before": ["client"], "after": ["client", "admin"]}` for admin.roles_changed'
+    AuditPage:
+      type: object
+      required: [items, next_before]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEntry'
+        next_before:
+          type: integer
+          nullable: true
+          description: Pass as `before` for the next page; null on the last page
+    AdminStats:
+      type: object
+      required: [users, roles, sign_ins_24h]
+      properties:
+        users:
+          type: object
+          required: [total, active, disabled, new_24h, new_7d]
+          properties:
+            total:
+              type: integer
+            active:
+              type: integer
+            disabled:
+              type: integer
+            new_24h:
+              type: integer
+            new_7d:
+              type: integer
+        roles:
+          type: object
+          description: Accounts with each role (admins counts active ones only)
+          required: [client, venue-manager, admin]
+          properties:
+            client:
+              type: integer
+            venue-manager:
+              type: integer
+            admin:
+              type: integer
+        sign_ins_24h:
+          type: object
+          required: [succeeded, failed]
+          properties:
+            succeeded:
+              type: integer
+            failed:
+              type: integer
     OpenIdConfiguration:
       type: object
       required: [issuer, jwks_uri]
@@ -460,13 +820,21 @@ components:
           schema:
             $ref: '#/components/schemas/GatewayError'
     Forbidden:
-      description: Authenticated, but not allowed (not the account owner, or missing the `admin` role)
+      description: |
+        Authenticated, but not allowed: not the account owner, or for admin routes, a token without the
+        `admin` role or an account that is no longer an active admin
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     NotFound:
       description: User or route not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    OriginNotAllowed:
+      description: The request came from a browser page whose origin is not allowed to use the login service
       content:
         application/problem+json:
           schema:
