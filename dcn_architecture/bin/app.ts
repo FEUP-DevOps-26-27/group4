@@ -15,11 +15,20 @@ const env = { account: process.env.AWS_ACCOUNT, region: process.env.AWS_REGION }
 
 const dcn = new DcnStack(app, 'DcnStack', { env, alertEmail: email });
 // Cross-stack references (function name, API id) already make DcnBudgetStack depend on DcnStack.
-// Kill switch only; the budgets are created by scripts/budgets.sh (see lib/budget-stack.ts).
+// Kill switch and the broker traffic alarm; the budgets are created by scripts/budgets.sh (see lib/budget-stack.ts).
 new BudgetStack(app, 'DcnBudgetStack', {
   env,
+  alertEmail: email,
   usersFunctionName: dcn.usersFn.functionName,
   apiId: dcn.httpApi.apiId,
+  dbInstanceId: dcn.usersDb.instanceIdentifier,
+  dbInstanceArn: dcn.usersDb.instanceArn,
+  brokerName: dcn.brokerName,
+  brokerMiBPer5Min: Number(app.node.tryGetContext('killBrokerMiBPer5Min') ?? 100),
+  apiRequestsPer5Min: Number(app.node.tryGetContext('killApiRequestsPer5Min') ?? 5000),
+  websiteComment: FrontendStack.COMMENT,
+  websiteMiBPer5Min: Number(app.node.tryGetContext('killWebsiteMiBPer5Min') ?? 100),
+  websiteRequestsPer5Min: Number(app.node.tryGetContext('killWebsiteRequestsPer5Min') ?? 2000),
 });
 
 // Website (S3 + CloudFront). Only added when the frontend has been built, so backend-only runs

@@ -23,6 +23,8 @@ const JWT_AUDIENCE = 'dcn-event-platform';
 export class DcnStack extends cdk.Stack {
   public readonly usersFn: lambda.Function;
   public readonly httpApi: apigw.HttpApi;
+  public readonly usersDb: rds.DatabaseInstance; // stopped by the kill switch
+  public readonly brokerName?: string;           // deleted by the kill switch (undefined when brokerEnabled is false)
 
   // Hardcode AZs so synth never calls ec2:DescribeAvailabilityZones (blocked by the org SCP).
   get availabilityZones(): string[] {
@@ -83,6 +85,7 @@ export class DcnStack extends cdk.Stack {
       deletionProtection: false,
       removalPolicy: cdk.RemovalPolicy.DESTROY, // academic project
     });
+    this.usersDb = db;
 
     // ---- API Gateway (HTTP API) ----
     this.httpApi = new apigw.HttpApi(this, 'Gateway', {
@@ -202,13 +205,15 @@ export class DcnStack extends cdk.Stack {
     // Other groups get the token only (Authorization is forwarded unchanged), no X-User-* headers: their
     // services are on public URLs, so anyone could send those headers directly. They must verify the token
     // and read the user and roles from it.
+    // The ids end in "-token" so CloudFormation creates new integrations instead of updating the old ones:
+    // an update merges header mappings, which kept the old X-User-* overwrites next to the new removals.
     for (const [base, prefixes] of protectedPrefixes) {
       for (const p of prefixes) {
         // GET /events is public (catalogue search, below), so the secured root route leaves GET out there.
         route(p === 'events' ? SECURED.filter((m) => m !== GET) : SECURED, `/${p}`,
-          new integ.HttpUrlIntegration(`${p}-root`, `${base}/${p}`, { parameterMapping: strip() }), true);
+          new integ.HttpUrlIntegration(`${p}-root-token`, `${base}/${p}`, { parameterMapping: strip() }), true);
         route(SECURED, `/${p}/{proxy+}`,
-          new integ.HttpUrlIntegration(`${p}-proxy`, `${base}/${p}/{proxy}`, { parameterMapping: strip() }), true);
+          new integ.HttpUrlIntegration(`${p}-proxy-token`, `${base}/${p}/{proxy}`, { parameterMapping: strip() }), true);
       }
     }
     // Public catalogue search (no token needed)
@@ -225,8 +230,10 @@ export class DcnStack extends cdk.Stack {
     // Amazon MQ cannot be paused. "brokerEnabled": false in cdk.json deletes it to stop billing;
     // turning it back on creates a NEW broker with a NEW endpoint (re-share it with the groups).
     const brokerEnabled = String(this.node.tryGetContext('brokerEnabled') ?? 'true') !== 'false';
+    // A new name makes CloudFormation create a fresh broker: rabbitmq-2 was deleted outside CloudFormation (2026-12-11).
+    const brokerName = 'dcn-g4-rabbitmq-3';
     const broker = !brokerEnabled ? undefined : new mq.CfnBroker(this, 'Broker', {
-      brokerName: 'dcn-g4-rabbitmq-2',
+      brokerName,
       engineType: 'RABBITMQ',
       engineVersion: '3.13',
       hostInstanceType: 'mq.m7g.medium',
@@ -235,6 +242,8 @@ export class DcnStack extends cdk.Stack {
       autoMinorVersionUpgrade: true,
       users: [{ username: 'dcn_admin', password: mqPassword.valueAsString }],
     });
+
+    this.brokerName = broker ? brokerName : undefined;
 
     // ---- Alarms (CloudWatch) ----
     const alertTopic = new sns.Topic(this, 'AlertTopic');

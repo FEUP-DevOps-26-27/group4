@@ -1,0 +1,24 @@
+# Local copy of Group 4's shared RabbitMQ broker: same users, permissions, exchanges and queue limits.
+#   docker compose up -d        start   (AMQP on localhost:5672, web UI on http://localhost:15672)
+#   docker compose down -v      stop and delete all queues and messages (next start is clean)
+# See README.md for the users and how to switch to the real broker.
+name: dcn-local-broker
+
+services:
+  broker:
+    image: rabbitmq:3.13-management-alpine # same version as the real broker (Amazon MQ, RabbitMQ 3.13)
+    ports:
+      - "127.0.0.1:5672:5672"   # AMQP (the real broker uses AMQPS on 5671)
+      - "127.0.0.1:15672:15672" # web UI
+    volumes:
+      - ./rabbitmq.conf:/etc/rabbitmq/conf.d/90-dcn.conf:ro
+      - ./definitions.json:/etc/rabbitmq/dcn-definitions.json:ro
+      - broker-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+
+volumes:
+  broker-data:

@@ -1,0 +1,11 @@
+# Findings that are not secrets. Each line is one finding's fingerprint (commit:file:rule:line).
+#
+# Commit cfa8b80: password hashes of the local-only broker passwords in local-broker/definitions.json.
+# Those passwords are published in dcn_architecture/local-broker/README.md on purpose; the file now holds
+# them in plain text, which the scanner does not flag.
+cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:6
+cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:14
+cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:24
+cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:34
+cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:44
+cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:54
