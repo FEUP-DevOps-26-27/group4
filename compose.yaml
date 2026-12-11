@@ -1,0 +1,11 @@
+# Group 4's platform on your machine: API gateway, Users service (logins and tokens), its database and the
+# RabbitMQ broker with every group's user. Needs Docker only.
+#
+#   docker compose up -d --build   start
+#   docker compose down -v         stop and delete all data
+#
+# The services are defined in dcn_architecture/compose.yaml; see the README for details.
+name: dcn-g4
+
+include:
+  - dcn_architecture/compose.yaml

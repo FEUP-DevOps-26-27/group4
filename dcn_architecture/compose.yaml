@@ -1,19 +1,23 @@
 # Local version of the backend in lib/dcn-stack.ts, no AWS account needed.
+# The repository root has a compose.yaml that includes this file, so this also works from there.
 #
-#   docker compose up --build -d          start (gateway on http://localhost:8080, DB viewer on http://localhost:8081)
-#   docker compose --profile broker up -d  also start RabbitMQ (stand-in for Amazon MQ)
-#   docker compose down                    stop (add -v to also delete the database and JWT key)
+#   docker compose up --build -d   start (gateway on http://localhost:8080, broker on localhost:5672,
+#                                  broker UI on http://localhost:15672, DB viewer on http://localhost:8081)
+#   docker compose down            stop (add -v to also delete the database, JWT key, queues and messages)
 #
 #   AWS                         Local
 #   API Gateway + JWT authorizer -> gateway   (local-gateway/server.js)
 #   Users Lambda                 -> users     (users-service/src/server.js, same Express app)
 #   RDS PostgreSQL 16            -> db        (postgres:16)
 #   SSM Parameter Store          -> env vars below + generated key in the users-keys volume
-#   Amazon MQ (RabbitMQ 3.13)    -> broker    (only with --profile broker)
+#   Amazon MQ (RabbitMQ 3.13)    -> broker    (local-broker/compose.yaml: the groups' users, exchanges and limits)
 #   (RDS query editor)           -> adminer   (database web UI)
 #
 # These passwords are local-only defaults, not the AWS ones.
 name: dcn-g4
+
+include:
+  - local-broker/compose.yaml
 
 x-local-secrets: &secrets
   DB_PASSWORD: local-dev-password
@@ -75,6 +79,33 @@ services:
         - path: ./users-service/package.json
           action: rebuild
 
+  # Stand-in for the Users Function URL (UsersFunctionUrl on AWS): other groups' servers call it directly with
+  # X-Service-Key to look users up. Like the Function URL it ignores X-User-* headers and has no
+  # register/login, so publishing its port is safe.
+  users-direct:
+    build: ./users-service
+    environment:
+      <<: *secrets
+      PORT: "3000"
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: users
+      DB_USER: dcn_admin
+      DB_SSL: "false"
+      JWT_PRIVATE_KEY_FILE: /data/jwt-private-key.pem
+      JWT_ISSUER: http://localhost:8080
+      JWT_AUDIENCE: dcn-event-platform
+      ACT_AS_FUNCTION_URL: "true"
+    ports:
+      - "127.0.0.1:${USERS_DIRECT_PORT:-8082}:3000"
+    volumes:
+      - users-keys:/data
+    depends_on:
+      db:
+        condition: service_healthy
+      users:
+        condition: service_started
+
   gateway:
     build: ./local-gateway
     environment:
@@ -92,6 +123,8 @@ services:
       G5_URL: ${G5_URL:-}
     ports:
       - "127.0.0.1:8080:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # so G*_URL can point at your machine on Linux too (Docker Desktop has it)
     depends_on:
       - users
     develop:
@@ -110,16 +143,8 @@ services:
     depends_on:
       - db
 
-  broker:
-    image: rabbitmq:3.13-management-alpine
-    profiles: [broker]
-    environment:
-      RABBITMQ_DEFAULT_USER: dcn_admin
-      RABBITMQ_DEFAULT_PASS: local-dev-password
-    ports:
-      - "127.0.0.1:5672:5672"   # AMQP (Amazon MQ uses AMQPS on 5671)
-      - "127.0.0.1:15672:15672" # management UI: http://localhost:15672
-    
+  # The broker service is in local-broker/compose.yaml (included above).
+
   prometheus:
     image: prom/prometheus:latest
     ports:
@@ -139,7 +164,7 @@ services:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
-      - prometheus 
+      - prometheus
 
 volumes:
   db-data:

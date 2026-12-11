@@ -14,7 +14,7 @@ Requires **Docker Desktop** (running). No AWS account, no cost.
 
 ```bash
 cd dcn_architecture
-docker compose up --build -d     # backend on http://localhost:8080
+docker compose up --build -d     # backend on http://localhost:8080, broker on localhost:5672
 ```
 
 To use it from the frontend, create `frontend/.env.local` with this line, then (re)start `npm run dev` in `frontend/`:
@@ -27,7 +27,6 @@ VITE_API_URL=http://localhost:8080
 |---|---|
 | `docker compose logs -f` | Follow the logs (Ctrl+C stops following, not the stack). |
 | `docker compose up --build --watch` | Start with live reload: edits in `users-service/src` or `local-gateway/server.js` restart that container. |
-| `docker compose --profile broker up -d` | Also start RabbitMQ. |
 | `docker compose down` | Stop. Add `-v` to also wipe the database and the JWT key. |
 
 ### Local credentials
@@ -38,8 +37,9 @@ These are fixed development values, not the AWS secrets.
 |---|---|---|
 | Adminer (database web UI) | http://localhost:8081 | System **PostgreSQL**, server `db`, username `dcn_admin`, password `local-dev-password`, database `users` |
 | Database from a desktop client (DBeaver, pgAdmin, VS Code) | `localhost:55432` | username `dcn_admin`, password `local-dev-password`, database `users` |
-| RabbitMQ management UI (`--profile broker`) | http://localhost:15672 | username `dcn_admin`, password `local-dev-password` |
+| RabbitMQ management UI | http://localhost:15672 | username `dcn_admin`, password `local-dev-password` |
 | Internal Users routes (`GET /users?email=`, service-to-service) | http://localhost:8080 | header `X-Service-Key: local-dev-service-key` |
+| Users lookup without the gateway (`GET /users/{id}`, `GET /users?email=`), like `UsersFunctionUrl` on AWS | http://localhost:8082 | header `X-Service-Key: local-dev-service-key` |
 | The app itself | frontend or http://localhost:8080 | no default account: register one, then make it admin (see below) |
 
 In Adminer the server is `db` (the container's name on the Docker network), not `localhost`. A desktop client runs outside Docker, so it uses `localhost:55432`. A step-by-step Adminer guide is in the [root README](../README.md#see-the-database-adminer).
@@ -59,7 +59,7 @@ Then log in again: roles are read into the token at login. Roles are `client` (e
 | Users service: register, login, JWT, profiles, roles | The public URL that other groups and the deployed frontend use |
 | API gateway: routes, JWT checks, identity headers, CORS, throttling of register/login | Throttling of all other routes (20 req/s) and the Lambda Function URL |
 | PostgreSQL database (+ Adminer to view it) | CloudWatch alarms and the SNS alert emails |
-| RabbitMQ (optional, `--profile broker`) | Budgets and the kill switch |
+| RabbitMQ, with every group's user, exchanges and limits ([`local-broker/`](local-broker/)) | Budgets and the kill switch |
 | Frontend (`npm run dev` in `frontend/`) | Other groups' services (G1, G2, G3, G5). They are not ours to run: their routes return `503` locally unless you set `G*_URL` to a copy running on your machine. |
 
 Use local for day-to-day development and demos. Deploy to AWS when other groups need to reach our service, or to test the alarms and budgets.
@@ -70,9 +70,10 @@ Use local for day-to-day development and demos. Deploy to AWS when other groups 
 |---|---|---|
 | API Gateway + JWT authorizer | `gateway` (port 8080) | `local-gateway/server.js` |
 | Users Lambda | `users` (internal only) | `users-service/src/app.js`, the same Express app, started by `src/server.js` |
+| Users Function URL | `users-direct` (port 8082) | the same app with `ACT_AS_FUNCTION_URL=true`: service-key lookups only, `X-User-*` headers ignored, no register or login |
 | RDS PostgreSQL 16 | `db` (port 55432) | `postgres:16-alpine` |
 | SSM Parameter Store | environment variables in `compose.yaml` and a JWT key generated on first start (kept in a Docker volume) | `users-service/src/lib.js` |
-| Amazon MQ (RabbitMQ) | `broker`, only with `--profile broker` (ports 5672, UI on 15672) | `rabbitmq:3.13-management` |
+| Amazon MQ (RabbitMQ) | `broker` (ports 5672, UI on 15672) | `local-broker/compose.yaml` (`rabbitmq:3.13-management-alpine`, loads `local-broker/definitions.json`) |
 | (no equivalent) | `adminer` (port 8081): web UI to browse and edit the database | `adminer:4` |
 
 The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token for the Users service only. Other groups' routes get the token in `Authorization` and no `X-User-*` headers. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**

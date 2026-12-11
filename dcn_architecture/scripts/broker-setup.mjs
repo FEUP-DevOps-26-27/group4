@@ -1,7 +1,8 @@
 // Sets up the shared RabbitMQ broker for the other groups, through its management HTTP API.
 // Safe to run again: every step sets the same final state (users, permissions, exchanges, policies, limits).
 //
-// Usually run through scripts/broker-setup.sh (AWS) or as below (local, `docker compose --profile broker up -d`):
+// Usually run through scripts/broker-setup.sh (AWS). The local broker loads local-broker/definitions.json at
+// start, so it needs no setup; to run this script against it anyway (`docker compose up -d`):
 //   BROKER_API=http://localhost:15672 BROKER_ADMIN_PASSWORD=local-dev-password PASSWORD_STORE=local \
 //     node scripts/broker-setup.mjs [--dry-run]
 //

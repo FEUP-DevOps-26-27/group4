@@ -1,5 +1,61 @@
 # DCN Group 4
 
+## Other groups: run our platform on your machine
+
+You only need Docker. One command starts a local copy of everything Group 4 runs for you: the API Gateway, the Users service that signs logins, and the RabbitMQ broker with your group's user.
+
+```bash
+git clone https://github.com/FEUP-DevOps-26-27/group4.git
+cd group4
+docker compose up -d --build
+```
+
+The first start takes about a minute. `docker compose down` stops it, and `docker compose down -v` also deletes all accounts, queues and messages.
+
+| What | Address | Login |
+|---|---|---|
+| API Gateway: same routes and token checks as on AWS | http://localhost:8080 | Create an account with `POST /users/register` `{ "name", "email", "password" }`, then sign in with `POST /users/login` |
+| Token keys (JWKS) | http://localhost:8080/.well-known/jwks.json | Tokens here have issuer `http://localhost:8080` |
+| RabbitMQ (AMQP) | `amqp://<user>:local-<user>-password@localhost:5672` | Your user, e.g. `g3-ticketing`: see the [broker README](dcn_architecture/local-broker/README.md) |
+| RabbitMQ web UI | http://localhost:15672 | `dcn_admin` / `local-dev-password` |
+| Users lookup, for your server only: `GET /users/{userId}` and `GET /users?email=` | http://localhost:8082 | Header `X-Service-Key: local-dev-service-key` |
+
+**Send requests to your own service.** Start your service on your machine, then start ours with its address. For example, if G5's service listens on port 4005:
+
+```bash
+G5_URL=http://host.docker.internal:4005 docker compose up -d          # bash, macOS, Linux
+$env:G5_URL="http://host.docker.internal:4005"; docker compose up -d  # PowerShell
+```
+
+`GET http://localhost:8080/venues/42` with a token now reaches your service as `GET /venues/42`. A path on the address is kept, as on AWS: `G5_URL=http://host.docker.internal:4005/g5` gives `/g5/venues/42`. The other variables are `G1_URL`, `G2_URL`, `G3_TICKETING_URL` and `G3_BILLING_URL`. A route whose service is not set answers 503.
+
+**Signing in** returns `{ "access_token": "<JWT>", "token_type": "Bearer", "expires_in": 3600 }`. Send the token as `Authorization: Bearer <JWT>`.
+
+**Give an account a role** (accounts start as `client`). Use `venue-manager` or `admin`, then sign in again to get a token with the new role:
+
+```bash
+docker compose exec users node -e "require('./src/index.js').handler({task:'grantRole',email:'you@example.org',add:['venue-manager']}).then(console.log)"
+```
+
+The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) explains how to verify tokens, the broker rules and the events each group publishes, and gives the AWS addresses.
+
+**What changes on AWS.** Keep these in environment variables, so moving is a configuration change:
+
+| Setting | Here | On AWS |
+|---|---|---|
+| Token issuer (`iss`) and JWKS | `http://localhost:8080` | the Gateway address |
+| Broker URL | `amqp://<user>:<password>@localhost:5672` | `amqps://<user>:<password>@<address>:5671` (TLS) |
+| Broker password | `local-<user>-password` | sent to your group privately |
+| Users lookup address and `X-Service-Key` | `http://localhost:8082`, `local-dev-service-key` | the Users service address, and a key sent privately |
+
+Also different on AWS: every route shares a limit of 20 requests a second (bursts of 40), each network can create only 5 accounts an hour, Group 4 grants the roles (send us the emails), and your service must have a public HTTPS address.
+
+If a port is already in use on your machine, stop whatever uses it. The ports are 8080, 8081, 8082, 5672, 15672, 55432, 9090 (Prometheus) and 3001 (Grafana).
+
+---
+
+## Group 4's own notes
+
 | Folder | What it is |
 |---|---|
 | [`frontend/`](frontend/) | React + Vite web app, runs locally |

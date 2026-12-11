@@ -4,6 +4,7 @@
 // token only for the Users service, as other groups must read the user from the token itself).
 // If you change the routes there, change them here too.
 const http = require('http');
+const https = require('https');
 const { createRemoteJWKSet, jwtVerify } = require('jose');
 
 const env = process.env;
@@ -57,6 +58,9 @@ const upstream = {
   g3Ticketing: env.G3_TICKETING_URL,
   g3Billing: env.G3_BILLING_URL,
   g5: env.G5_URL,
+};
+const UPSTREAM_ENV = {
+  users: 'USERS_URL', g1: 'G1_URL', g2: 'G2_URL', g3Ticketing: 'G3_TICKETING_URL', g3Billing: 'G3_BILLING_URL', g5: 'G5_URL',
 };
 
 // [method or ANY, exact path or prefix ("/x/*" also matches "/x"), upstream key, JWT required]
@@ -160,10 +164,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     const base = upstream[upKey];
-    if (!base) return reply(res, 503, `Service "${upKey}" is not running locally (set its URL in compose.yaml)`);
+    if (!base) return reply(res, 503, `Service "${upKey}" is not running locally: start it with ${UPSTREAM_ENV[upKey]} set to its URL`);
 
-    const target = new URL(url.pathname + url.search, base);
-    const upReq = http.request(target, { method: req.method, headers }, (upRes) => {
+    // Like API Gateway: the base URL's own path is kept (base https://host/g5 + /venues/42 = https://host/g5/venues/42).
+    const target = new URL(base.replace(/\/+$/, '') + url.pathname + url.search);
+    const client = target.protocol === 'https:' ? https : http;
+    const upReq = client.request(target, { method: req.method, headers }, (upRes) => {
       const outHeaders = Object.fromEntries(
         Object.entries(upRes.headers).filter(([k]) => !k.startsWith('access-control-')),
       );

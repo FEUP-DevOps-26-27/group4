@@ -7,6 +7,9 @@ name: dcn-local-broker
 services:
   broker:
     image: rabbitmq:3.13-management-alpine # same version as the real broker (Amazon MQ, RabbitMQ 3.13)
+    # Run as rabbitmq, not root. Otherwise the healthcheck (or any `docker compose exec`) can run before the
+    # broker has written its .erlang.cookie, write one as root, and the broker then dies with "eacces".
+    user: rabbitmq
     ports:
       - "127.0.0.1:5672:5672"   # AMQP (the real broker uses AMQPS on 5671)
       - "127.0.0.1:15672:15672" # web UI
