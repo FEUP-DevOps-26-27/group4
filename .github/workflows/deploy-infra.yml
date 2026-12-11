@@ -2,9 +2,10 @@ name: Deploy infrastructure and frontend
 
 on:
   push:
-    # Every branch listed here deploys to the ONE shared stack. Its name must also be allowed in the AWS
-    # role's trust policy: BRANCHES="main <branch>" bash dcn_architecture/scripts/github-oidc.sh
-    branches: [main, feat/cicd-and-local-dev-environment]
+    # Only main deploys to the ONE shared stack; pull requests run the diff and build checks.
+    # To let another branch deploy, list it here and in the AWS role's trust policy:
+    # BRANCHES="main <branch>" bash dcn_architecture/scripts/github-oidc.sh
+    branches: [main]
     paths: ['dcn_architecture/**', 'frontend/**', '.github/workflows/deploy-infra.yml']
   pull_request:
     paths: ['dcn_architecture/**', 'frontend/**', '.github/workflows/deploy-infra.yml']
