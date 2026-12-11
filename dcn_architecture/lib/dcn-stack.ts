@@ -24,18 +24,34 @@ export class DcnStack extends cdk.Stack {
   public readonly usersFn: lambda.Function;
   public readonly httpApi: apigw.HttpApi;
 
+  // Hardcode AZs so synth never calls ec2:DescribeAvailabilityZones (blocked by the org SCP).
+  get availabilityZones(): string[] {
+    return [`${this.region}a`, `${this.region}b`];
+  }
+
   constructor(scope: Construct, id: string, props: DcnStackProps) {
     super(scope, id, props);
 
     const ctx = (k: string, d: string) => (this.node.tryGetContext(k) as string) ?? d;
+    // List values: a JSON array in cdk.json, or a comma-separated string with -c on the command line.
+    const ctxList = (k: string, d: string[]): string[] => {
+      const v = this.node.tryGetContext(k) as unknown;
+      if (v === undefined) return d;
+      const list = Array.isArray(v) ? v.map(String) : String(v).split(',');
+      return list.map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+    };
+    // Web addresses of our frontend (scheme + host + port, no path). Used for CORS on the gateway and
+    // checked again by the Users service on register/login, so other websites cannot use our login.
+    const frontendOrigins = ctxList('frontendOrigins', ['http://localhost:5173']);
 
     // ---- Deploy-time secrets (never in source; passed with --parameters) ----
     const dbPassword = new cdk.CfnParameter(this, 'DbPassword', { type: 'String', noEcho: true, minLength: 16 });
     const mqPassword = new cdk.CfnParameter(this, 'MqPassword', { type: 'String', noEcho: true, minLength: 16 });
 
     // ---- Network (no NAT gateway: it is not free) ----
+    // Must match the stack's availabilityZones override above (the Vpc checks they are a subset).
     const vpc = new ec2.Vpc(this, 'Vpc', {
-      maxAzs: 2,
+      availabilityZones: [`${this.region}a`, `${this.region}b`],
       natGateways: 0,
       subnetConfiguration: [{ name: 'isolated', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 24 }],
     });
@@ -69,7 +85,16 @@ export class DcnStack extends cdk.Stack {
     });
 
     // ---- API Gateway (HTTP API) ----
-    this.httpApi = new apigw.HttpApi(this, 'Gateway', { apiName: 'dcn-gateway' });
+    this.httpApi = new apigw.HttpApi(this, 'Gateway', {
+      apiName: 'dcn-gateway',
+      // Browsers on any other website are refused. Changing this updates the API in place (same URL).
+      corsPreflight: {
+        allowOrigins: frontendOrigins,
+        allowMethods: [apigw.CorsHttpMethod.ANY],
+        allowHeaders: ['authorization', 'content-type'],
+        maxAge: cdk.Duration.hours(1),
+      },
+    });
     const api = this.httpApi;
     const defaultStage = api.defaultStage!.node.defaultChild as apigw.CfnStage;
     defaultStage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 }; // cost guard
@@ -100,6 +125,9 @@ export class DcnStack extends cdk.Stack {
         JWT_ISSUER: api.apiEndpoint, // must equal the authorizer issuer below
         JWT_AUDIENCE,
         JWT_EXPIRES_IN: '1h',
+        ALLOWED_ORIGINS: frontendOrigins.join(','),
+        SIGNUP_LIMIT_PER_IP: '5',
+        SIGNUP_WINDOW_MINUTES: '60',
       },
     });
     this.usersFn.node.addDependency(ssmEndpoint);
@@ -125,18 +153,32 @@ export class DcnStack extends cdk.Stack {
       .overwriteHeader('X-User-Roles', apigw.MappingValue.contextVariable('authorizer.claims.roles')) // comma-separated string claim
       .removeHeader('X-Service-Name');
 
-    const route = (method: apigw.HttpMethod, path: string, integration: apigw.HttpRouteIntegration, secured: boolean) =>
-      api.addRoutes({ path, methods: [method], integration, authorizer: secured ? authorizer : undefined });
+    const route = (method: apigw.HttpMethod | apigw.HttpMethod[], path: string, integration: apigw.HttpRouteIntegration, secured: boolean) =>
+      api.addRoutes({ path, methods: ([] as apigw.HttpMethod[]).concat(method), integration, authorizer: secured ? authorizer : undefined });
+    // Secured routes list their methods instead of ANY. Browsers send a CORS preflight (OPTIONS, no token)
+    // before most API calls; an ANY route would catch it and the JWT authorizer would answer 401, which
+    // the browser treats as "CORS refused". With no OPTIONS route matching, API Gateway answers the
+    // preflight itself from corsPreflight above.
+    const { GET, POST, PUT, PATCH, DELETE } = apigw.HttpMethod;
+    const SECURED = [GET, POST, PUT, PATCH, DELETE];
 
     // Users (G4)
     const usersPublic = new integ.HttpLambdaIntegration('UsersPublic', this.usersFn, { parameterMapping: strip() });
     const usersSecured = new integ.HttpLambdaIntegration('UsersSecured', this.usersFn, { parameterMapping: trusted() });
-    route(apigw.HttpMethod.POST, '/users/register', usersPublic, false);
-    route(apigw.HttpMethod.POST, '/users/login', usersPublic, false);
+    const registerRoutes = route(apigw.HttpMethod.POST, '/users/register', usersPublic, false);
+    const loginRoutes = route(apigw.HttpMethod.POST, '/users/login', usersPublic, false);
+    // Tighter limits than the stage default (20 req/s) on the two routes anyone can call without a token.
+    // These are totals for all callers, not per user. Keep in sync with ROUTE_LIMITS in local-gateway/server.js.
+    defaultStage.routeSettings = {
+      'POST /users/register': { ThrottlingRateLimit: 2, ThrottlingBurstLimit: 10 },
+      'POST /users/login': { ThrottlingRateLimit: 5, ThrottlingBurstLimit: 15 },
+    };
+    // Raw CloudFormation JSON (PascalCase keys). Route settings may only name routes that already exist.
+    api.defaultStage!.node.addDependency(...registerRoutes, ...loginRoutes);
     route(apigw.HttpMethod.GET, '/users', usersPublic, false); // ?email= lookup, protected by X-Service-Key in the app
     const openidRoutes = route(apigw.HttpMethod.GET, '/.well-known/openid-configuration', usersPublic, false);
     const jwksRoutes = route(apigw.HttpMethod.GET, '/.well-known/jwks.json', usersPublic, false);
-    const usersProxyRoutes = route(apigw.HttpMethod.ANY, '/users/{proxy+}', usersSecured, true);
+    const usersProxyRoutes = route(SECURED, '/users/{proxy+}', usersSecured, true);
 
     // Downstream domains (other groups' base URLs come from cdk.json context)
     const g1 = ctx('g1Url', 'https://g1.example.com');
@@ -154,23 +196,28 @@ export class DcnStack extends cdk.Stack {
     ];
     for (const [base, prefixes] of protectedPrefixes) {
       for (const p of prefixes) {
-        route(apigw.HttpMethod.ANY, `/${p}`,
+        // GET /events is public (catalogue search, below), so the secured root route leaves GET out there.
+        route(p === 'events' ? SECURED.filter((m) => m !== GET) : SECURED, `/${p}`,
           new integ.HttpUrlIntegration(`${p}-root`, `${base}/${p}`, { parameterMapping: trusted() }), true);
-        route(apigw.HttpMethod.ANY, `/${p}/{proxy+}`,
+        route(SECURED, `/${p}/{proxy+}`,
           new integ.HttpUrlIntegration(`${p}-proxy`, `${base}/${p}/{proxy}`, { parameterMapping: trusted() }), true);
       }
     }
-    // Public catalogue search (most specific route wins over ANY /events)
+    // Public catalogue search (no token needed)
     route(apigw.HttpMethod.GET, '/events',
       new integ.HttpUrlIntegration('events-public', `${g2}/events`, { parameterMapping: strip() }), false);
     // /bookings/* and /internal/* are intentionally not routed (API Gateway returns 404).
+
 
     // Wait for OIDC discovery/JWKS routes, default stage, and Lambda before validating JwtAuthorizer
     const jwtAuthConstruct = api.node.tryFindChild('JwtAuthorizer') ?? usersProxyRoutes[0].node.findChild('JwtAuthorizer');
     jwtAuthConstruct.node.addDependency(...openidRoutes, ...jwksRoutes, api.defaultStage!, this.usersFn);
 
     // ---- Message broker: RabbitMQ on Amazon MQ (single node) ----
-    const broker = new mq.CfnBroker(this, 'Broker', {
+    // Amazon MQ cannot be paused. "brokerEnabled": false in cdk.json deletes it to stop billing;
+    // turning it back on creates a NEW broker with a NEW endpoint (re-share it with the groups).
+    const brokerEnabled = String(this.node.tryGetContext('brokerEnabled') ?? 'true') !== 'false';
+    const broker = !brokerEnabled ? undefined : new mq.CfnBroker(this, 'Broker', {
       brokerName: 'dcn-g4-rabbitmq-2',
       engineType: 'RABBITMQ',
       engineVersion: '3.13',
@@ -201,6 +248,6 @@ export class DcnStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint });
     new cdk.CfnOutput(this, 'UsersFunctionUrl', { value: fnUrl.url });
     new cdk.CfnOutput(this, 'DbEndpoint', { value: db.instanceEndpoint.hostname });
-    new cdk.CfnOutput(this, 'BrokerAmqpEndpoint', { value: cdk.Fn.select(0, broker.attrAmqpEndpoints) });
+    if (broker) new cdk.CfnOutput(this, 'BrokerAmqpEndpoint', { value: cdk.Fn.select(0, broker.attrAmqpEndpoints) });
   }
 }

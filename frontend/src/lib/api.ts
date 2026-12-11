@@ -129,7 +129,12 @@ export function describeError(e: unknown, owner?: string): { title: string; deta
     case e.status === 404:
       return { title: 'Not found', detail: e.detail || `${who} doesn’t expose this endpoint.` };
     case e.status === 429:
-      return { title: 'Slow down', detail: 'The gateway is rate-limiting requests (20/s). Try again in a moment.' };
+      return {
+        title: 'Slow down',
+        detail: e.detail && e.detail !== 'Too Many Requests'
+          ? e.detail
+          : 'The gateway is rate-limiting requests. Try again in a moment.',
+      };
     case e.status >= 500:
       return {
         title: `${owner ?? 'Service'} unavailable`,

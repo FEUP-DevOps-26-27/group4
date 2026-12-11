@@ -1,18 +1,20 @@
 import * as cdk from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import * as budgets from 'aws-cdk-lib/aws-budgets';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 
 export interface BudgetStackProps extends cdk.StackProps {
-  email: string;
-  limitUsd: number;          // monthly ceiling for the whole account (free tier => ~1 USD)
   usersFunctionName: string; // disabled by the kill switch
   apiId: string;             // throttled to 0 by the kill switch
 }
 
+/**
+ * Kill switch only. The budgets themselves are created by scripts/budgets.sh:
+ * CloudFormation offers AWS::Budgets::Budget only in us-east-1, which the org SCP blocks.
+ * The budgets publish to the topic exported here as KillTopicArn.
+ */
 export class BudgetStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: BudgetStackProps) {
     super(scope, id, props);
@@ -23,6 +25,7 @@ export class BudgetStack extends cdk.Stack {
       principals: [new iam.ServicePrincipal('budgets.amazonaws.com')],
       actions: ['sns:Publish'],
       resources: [killTopic.topicArn],
+      conditions: { StringEquals: { 'aws:SourceAccount': this.account } },
     }));
 
     const killFn = new lambda.Function(this, 'KillSwitch', {
@@ -51,41 +54,6 @@ exports.handler = async () => {
     }));
     killTopic.addSubscription(new subs.LambdaSubscription(killFn));
 
-    // ---- Budgets ----
-    const notifications = (withKill: boolean) =>
-      ([['ACTUAL', 50], ['ACTUAL', 80], ['ACTUAL', 100], ['FORECASTED', 100]] as const).map(([type, pct]) => ({
-        notification: {
-          notificationType: type,
-          comparisonOperator: 'GREATER_THAN',
-          threshold: pct,
-          thresholdType: 'PERCENTAGE',
-        },
-        subscribers: [
-          { subscriptionType: 'EMAIL', address: props.email },
-          ...(withKill && type === 'ACTUAL' && pct === 100
-            ? [{ subscriptionType: 'SNS', address: killTopic.topicArn }] : []),
-        ],
-      }));
-
-    const budget = (id: string, name: string, limit: number, withKill: boolean, service?: string) =>
-      new budgets.CfnBudget(this, id, {
-        budget: {
-          budgetName: name,
-          budgetType: 'COST',
-          timeUnit: 'MONTHLY',
-          budgetLimit: { amount: limit, unit: 'USD' },
-          // Credits would hide spending that free tier does not cover.
-          costTypes: { includeCredit: true },
-          ...(service ? { costFilters: { Service: [service] } } : {}),
-        },
-        notificationsWithSubscribers: notifications(withKill),
-      });
-
-    // Free-tier usage is billed at 0, so any real cost means the free tier was exceeded.
-    budget('TotalBudget', 'dcn-g4-total-monthly', props.limitUsd, true);
-    budget('RdsBudget', 'dcn-g4-aurora', props.limitUsd, false, 'Amazon Relational Database Service');
-    budget('MqBudget', 'dcn-g4-amazon-mq', props.limitUsd, false, 'Amazon MQ');
-    budget('LambdaBudget', 'dcn-g4-lambda', props.limitUsd, false, 'AWS Lambda');
-    budget('ApiGwBudget', 'dcn-g4-apigateway', props.limitUsd, false, 'Amazon API Gateway');
+    new cdk.CfnOutput(this, 'KillTopicArn', { value: killTopic.topicArn });
   }
 }
