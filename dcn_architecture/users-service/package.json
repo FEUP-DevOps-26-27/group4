@@ -7,6 +7,7 @@
     "build": "esbuild src/index.js --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@aws-sdk/* --external:pg-native",
     "test": "jest",
     "test:coverage": "jest --coverage"
+    "lint:api": "redocly lint openapi.yaml"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -28,5 +29,7 @@
     "coverageThreshold": {
       "global": { "statements": 50, "branches": 50, "functions": 50, "lines": 50 }
     }
+    "@redocly/cli": "^2.90.0",
+    "esbuild": "^0.24.0"
   }
 }
