@@ -98,7 +98,7 @@ export function ProfilePage() {
         <div className="space-y-6">
           <Card className="p-6">
             <h2 className="text-base font-semibold">Account ID</h2>
-            <p className="mt-1 text-sm text-ink-500">Send this to an admin when you need a promoter or venue-manager role.</p>
+            <p className="mt-1 text-sm text-ink-500">Send this to an admin if you need the venue manager role.</p>
             <div className="mt-4 flex items-center gap-2 rounded-lg bg-ink-50 p-2 pl-3 ring-1 ring-ink-100">
               <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink-700">{userId}</code>
               <CopyButton value={userId} />

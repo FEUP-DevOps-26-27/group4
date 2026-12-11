@@ -58,8 +58,18 @@ function secrets() {
   return secretsPromise;
 }
 
+// ---- Roles ----
+// Every account has "client"; "venue-manager" and "admin" are added on top. Guests (no token) have none.
+// Kept in canonical order, which is also the order stored in the database and in tokens.
+const ROLES = ['client', 'venue-manager', 'admin'];
+/** Valid, de-duplicated, canonical role list that always includes "client". */
+const normalizeRoles = (roles) => ROLES.filter((r) => r === 'client' || roles.includes(r));
+
 // ---- Database (schema is created on first use: the RDS instance is not reachable from a laptop) ----
+// Runs as one implicit transaction. The advisory lock stops several Lambda containers that start at
+// the same time from running it concurrently (concurrent CREATE / ALTER statements can fail).
 const SCHEMA = `
+SELECT pg_advisory_xact_lock(727274);
 CREATE TABLE IF NOT EXISTS users (
   user_id       UUID PRIMARY KEY,
   name          TEXT NOT NULL,
@@ -78,7 +88,91 @@ CREATE TABLE IF NOT EXISTS signups (
 );
 CREATE INDEX IF NOT EXISTS signups_ip_time ON signups (ip, created_at);
 CREATE INDEX IF NOT EXISTS signups_time ON signups (created_at);
+
+-- Roles migration. Roles are client, venue-manager and admin; "promoter" was retired and its holders
+-- became venue managers (who now create events). Every account must have "client". Rewrites only rows
+-- not already in canonical form (valid roles, no duplicates, order client, venue-manager, admin), so it
+-- is a no-op once done. An earlier version of the role check (users_roles_valid) is dropped first.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_roles_valid') THEN
+    ALTER TABLE users DROP CONSTRAINT users_roles_valid;
+  END IF;
+END $$;
+UPDATE users SET roles = c.roles, updated_at = now()
+FROM (
+  SELECT user_id, ARRAY(
+    SELECT r FROM unnest(ARRAY['client', 'venue-manager', 'admin']) WITH ORDINALITY AS t(r, i)
+    WHERE r = 'client' OR r = ANY(u.roles) OR (r = 'venue-manager' AND 'promoter' = ANY(u.roles))
+    ORDER BY i
+  ) AS roles FROM users u
+) c
+WHERE users.user_id = c.user_id AND users.roles IS DISTINCT FROM c.roles;
+DO $$ BEGIN
+  ALTER TABLE users ADD CONSTRAINT users_roles_v2
+    CHECK (roles <@ ARRAY['client', 'venue-manager', 'admin'] AND 'client' = ANY(roles));
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+CREATE INDEX IF NOT EXISTS users_created ON users (created_at DESC);
+
+-- Security and admin events, readable by admins (GET /admin/audit). Sign-in events are deleted after
+-- 90 days; admin actions are kept.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id           BIGSERIAL PRIMARY KEY,
+  at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  action       TEXT NOT NULL,
+  actor_id     UUID,
+  actor_email  TEXT,
+  target_id    UUID,
+  target_email TEXT,
+  ip           TEXT,
+  details      JSONB NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS audit_log_action ON audit_log (action, id DESC);
+CREATE INDEX IF NOT EXISTS audit_log_target ON audit_log (target_id, id DESC);
+CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log (at);
 `;
+
+/**
+ * Appends to the audit log; throws on failure. Admin actions call it inside their transaction, so a
+ * change is never saved without its audit entry. "q" is a pool or a transaction client.
+ */
+async function audit(q, { action, actor, target, ip, details }) {
+  await q.query(
+    `INSERT INTO audit_log (action, actor_id, actor_email, target_id, target_email, ip, details)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [action, actor?.user_id ?? null, actor?.email ?? null, target?.user_id ?? null, target?.email ?? null,
+      ip ?? null, JSON.stringify(details ?? {})],
+  );
+}
+
+/** For sign-in events: a failed write is logged but never fails the user's request. */
+async function auditBestEffort(pool, entry) {
+  try {
+    await audit(pool, entry);
+    // Cheap housekeeping on roughly 1 in 100 writes.
+    if (Math.random() < 0.01) {
+      await pool.query(`DELETE FROM audit_log WHERE action LIKE 'auth.%' AND at < now() - interval '90 days'`);
+    }
+  } catch (e) {
+    console.error('audit log write failed', entry.action, e.message);
+  }
+}
+
+/** Runs fn(client) in a transaction on its own connection; rolls back if it throws. */
+async function transaction(pool, fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
 
 let poolPromise;
 function db() {
@@ -101,4 +195,4 @@ function db() {
   return poolPromise;
 }
 
-module.exports = { env, secrets, db };
+module.exports = { env, secrets, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles };

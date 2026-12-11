@@ -9,9 +9,10 @@ import { Button, Card, EmptyState, Spinner } from './components/ui';
 import { AuthPage } from './pages/AuthPage';
 import { HomePage } from './pages/HomePage';
 import { EventsPage } from './pages/EventsPage';
-import { BillingPage, PromoterPage, ReviewsPage, TicketsPage, VenuesPage } from './pages/DomainPages';
+import { BillingPage, EventStudioPage, ReviewsPage, TicketsPage, VenuesPage } from './pages/DomainPages';
 import { ProfilePage } from './pages/ProfilePage';
-import { AdminPage } from './pages/AdminPage';
+import { AdminUsersPage } from './pages/AdminPage';
+import { ActivityPage } from './pages/ActivityPage';
 import { ConsolePage } from './pages/ConsolePage';
 import { StatusPage } from './pages/StatusPage';
 
@@ -23,15 +24,17 @@ function RequireAuth({ children, roles }: { children: ReactNode; roles?: Role[] 
     return <div className="grid min-h-[50vh] place-items-center"><Spinner className="size-6" /></div>;
   }
   if (roles && !hasRole(...roles)) {
-    const needed = roles.filter((r) => r !== 'admin').map((r) => ROLE_INFO[r].label).join(' or ') || 'Admin';
+    const needed = roles.map((r) => ROLE_INFO[r].label).join(' or ');
     return (
       <Card>
         <EmptyState
           icon={<Lock className="size-6" />}
           title={`This area is for ${needed} accounts`}
-          action={<Link to="/profile"><Button variant="secondary" size="sm">Find my account ID</Button></Link>}
+          action={roles.includes('admin')
+            ? <Link to="/"><Button variant="secondary" size="sm">Go home</Button></Link>
+            : <Link to="/profile"><Button variant="secondary" size="sm">Find my account ID</Button></Link>}
         >
-          Ask an admin to grant you the role, then sign in again.
+          {roles.includes('admin') ? 'Only admins can open it.' : 'Ask an admin to grant you the role, then sign in again.'}
         </EmptyState>
       </Card>
     );
@@ -84,11 +87,16 @@ export default function App() {
               <Route path="billing" element={<RequireAuth><BillingPage /></RequireAuth>} />
               <Route path="reviews" element={<RequireAuth><ReviewsPage /></RequireAuth>} />
               <Route path="profile" element={<RequireAuth><ProfilePage /></RequireAuth>} />
-              <Route path="promoter" element={<RequireAuth roles={['promoter', 'admin']}><PromoterPage /></RequireAuth>} />
+              <Route path="studio" element={<RequireAuth roles={['venue-manager']}><EventStudioPage /></RequireAuth>} />
+              <Route path="promoter" element={<Navigate to="/studio" replace />} />
               <Route path="venues" element={<RequireAuth roles={['venue-manager', 'admin']}><VenuesPage /></RequireAuth>} />
-              <Route path="admin" element={<RequireAuth roles={['admin']}><AdminPage /></RequireAuth>} />
-              <Route path="console" element={<ConsolePage />} />
-              <Route path="status" element={<StatusPage />} />
+              {/* Admin area. The pages only hide what you cannot use: the Users service and the other
+                  services enforce every rule themselves. */}
+              <Route path="admin" element={<Navigate to="/admin/users" replace />} />
+              <Route path="admin/users" element={<RequireAuth roles={['admin']}><AdminUsersPage /></RequireAuth>} />
+              <Route path="admin/activity" element={<RequireAuth roles={['admin']}><ActivityPage /></RequireAuth>} />
+              <Route path="console" element={<RequireAuth roles={['admin']}><ConsolePage /></RequireAuth>} />
+              <Route path="status" element={<RequireAuth roles={['admin']}><StatusPage /></RequireAuth>} />
               <Route path="*" element={<NotFound />} />
             </Route>
           </Routes>

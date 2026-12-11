@@ -110,7 +110,7 @@ export function EventsPage() {
         <Card>
           <EmptyState icon={<SlidersHorizontal className="size-6" />} title={events.length ? 'No events match your filters' : 'No events yet'}
             action={events.length ? <Button variant="secondary" size="sm" onClick={() => { setQ(''); setCat(null); setHideSoldOut(false); }}>Clear filters</Button> : undefined}>
-            {events.length ? 'Try another search or category.' : 'Promoters haven’t published anything yet. Check back soon.'}
+            {events.length ? 'Try another search or category.' : 'Nothing has been published yet. Check back soon.'}
           </EmptyState>
         </Card>
       ) : (

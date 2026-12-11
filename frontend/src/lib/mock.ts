@@ -9,9 +9,15 @@
 import { b64urlEncode, decodeJwt, rolesFromClaims } from './jwt';
 import { JWT_AUDIENCE } from './config';
 
-const KEY = 'dcn-mock-db-v1';
+// v3: roles are client / venue-manager / admin (venue managers run events), and accounts have an
+// activity log. Older saved demo data is discarded (see getDb).
+const KEY = 'dcn-mock-db-v3';
+const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2'];
 const ISSUER = 'https://demo.gateway.local';
-const ALLOWED_ROLES = ['client', 'promoter', 'venue-manager', 'admin'];
+/** Same list, order and rules as users-service/src/lib.js. */
+const ROLES = ['client', 'venue-manager', 'admin'];
+const normalizeRoles = (roles: string[]) => ROLES.filter((r) => r === 'client' || roles.includes(r));
+const DEMO_IP = '127.0.0.1';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -23,6 +29,19 @@ interface MockUser {
   password_hash: string;
   roles: string[];
   disabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+interface AuditRow {
+  id: number;
+  at: string;
+  action: string;
+  actor_id: string | null;
+  actor_email: string | null;
+  target_id: string | null;
+  target_email: string | null;
+  ip: string | null;
+  details: Row;
 }
 interface Db {
   users: MockUser[];
@@ -34,11 +53,11 @@ interface Db {
   payments: Row[];
   reviews: Row[];
   venueCharges: Row[];
+  audit: AuditRow[];
 }
 
 export const DEMO_ACCOUNTS = [
   { label: 'Client', email: 'client@demo.dev', password: 'demo-client-1' },
-  { label: 'Promoter', email: 'promoter@demo.dev', password: 'demo-promoter-1' },
   { label: 'Venue manager', email: 'venues@demo.dev', password: 'demo-venues-1' },
   { label: 'Admin', email: 'admin@demo.dev', password: 'demo-admin-1' },
 ];
@@ -57,14 +76,15 @@ const daysFromNow = (d: number, hour = 20) => {
 };
 
 async function seed(): Promise<Db> {
-  const mk = async (name: string, email: string, password: string, roles: string[]): Promise<MockUser> => ({
+  const mk = async (name: string, email: string, password: string, roles: string[], joinedDaysAgo: number): Promise<MockUser> => ({
     user_id: uuid(), name, email, password_hash: await sha256(password), roles, disabled: false,
+    created_at: daysFromNow(-joinedDaysAgo, 10), updated_at: daysFromNow(-joinedDaysAgo, 10),
   });
-  const [client, promoter, venueMgr, admin] = await Promise.all([
-    mk('Alex Client', DEMO_ACCOUNTS[0].email, DEMO_ACCOUNTS[0].password, ['client']),
-    mk('Pat Promoter', DEMO_ACCOUNTS[1].email, DEMO_ACCOUNTS[1].password, ['client', 'promoter']),
-    mk('Vic Venues', DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, ['client', 'venue-manager']),
-    mk('Ada Admin', DEMO_ACCOUNTS[3].email, DEMO_ACCOUNTS[3].password, ['client', 'admin']),
+  const [client, venueMgr, admin, visitor] = await Promise.all([
+    mk('Alex Client', DEMO_ACCOUNTS[0].email, DEMO_ACCOUNTS[0].password, ['client'], 40),
+    mk('Vera Venues', DEMO_ACCOUNTS[1].email, DEMO_ACCOUNTS[1].password, ['client', 'venue-manager'], 60),
+    mk('Ada Admin', DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, ['client', 'admin'], 90),
+    mk('Vic Visitor', 'vic@demo.dev', 'demo-visitor-1', ['client'], 12),
   ]);
   const venues: Row[] = [
     { venue_id: uuid(), name: 'Coliseu do Porto', city: 'Porto', capacity: 3000, manager_id: venueMgr.user_id, status: 'active' },
@@ -76,7 +96,7 @@ async function seed(): Promise<Db> {
     event_id: uuid(), title, category, description,
     starts_at: daysFromNow(days), venue: { venue_id: venues[v].venue_id, name: venues[v].name, city: venues[v].city },
     price_from: price, currency: 'EUR', capacity: cap, tickets_left: left,
-    status: left === 0 ? 'sold_out' : 'on_sale', promoter_id: promoter.user_id,
+    status: left === 0 ? 'sold_out' : 'on_sale', promoter_id: venueMgr.user_id,
   });
   const events = [
     ev('Northern Lights Orchestra', 'Classical', 1, 6, 28, 1238, 412, 'An evening of Nordic symphonic works, from Sibelius to Grieg, performed by a 70-piece orchestra.'),
@@ -90,21 +110,34 @@ async function seed(): Promise<Db> {
   ];
   const reviews: Row[] = [
     { review_id: uuid(), event_id: events[2].event_id, event_title: events[2].title, author_id: client.user_id, author_name: 'Alex C.', rating: 5, comment: 'Goosebumps from start to finish.', created_at: daysFromNow(-30, 12) },
-    { review_id: uuid(), event_id: events[0].event_id, event_title: events[0].title, author_id: venueMgr.user_id, author_name: 'Vic V.', rating: 4, comment: 'Beautiful acoustics, slightly long intermission.', created_at: daysFromNow(-12, 12) },
+    { review_id: uuid(), event_id: events[0].event_id, event_title: events[0].title, author_id: visitor.user_id, author_name: 'Vic V.', rating: 4, comment: 'Beautiful acoustics, slightly long intermission.', created_at: daysFromNow(-12, 12) },
   ];
   const venueCharges: Row[] = [
     { charge_id: uuid(), venue_id: venues[0].venue_id, venue_name: venues[0].name, description: 'Hall rental — Indie Weekender', amount: 4200, currency: 'EUR', status: 'pending', due_date: daysFromNow(14, 0) },
     { charge_id: uuid(), venue_id: venues[1].venue_id, venue_name: venues[1].name, description: 'Sound engineering — Orchestra', amount: 1800, currency: 'EUR', status: 'paid', due_date: daysFromNow(-3, 0) },
   ];
+  const entry = (id: number, days: number, action: string, actor: MockUser | null, target: MockUser, details: Row = {}): AuditRow => ({
+    id, at: daysFromNow(-days, 11), action, actor_id: actor?.user_id ?? null, actor_email: actor?.email ?? null,
+    target_id: target.user_id, target_email: target.email, ip: DEMO_IP, details,
+  });
+  const audit: AuditRow[] = [
+    entry(1, 60, 'auth.register', venueMgr, venueMgr),
+    entry(2, 59, 'admin.roles_changed', admin, venueMgr, { before: ['client'], after: ['client', 'venue-manager'] }),
+    entry(3, 40, 'auth.register', client, client),
+    entry(4, 12, 'auth.register', visitor, visitor),
+    { ...entry(5, 2, 'auth.login_failed', null, client, { reason: 'bad_password' }) },
+    entry(6, 2, 'auth.login', client, client),
+  ];
   return {
-    users: [client, promoter, venueMgr, admin], events, venues, reviews, venueCharges,
-    reservations: [], tickets: [], invoices: [], payments: [],
+    users: [client, venueMgr, admin, visitor], events, venues, reviews, venueCharges,
+    reservations: [], tickets: [], invoices: [], payments: [], audit,
   };
 }
 
 let dbPromise: Promise<Db> | null = null;
 function getDb(): Promise<Db> {
   dbPromise ??= (async () => {
+    for (const k of OLD_KEYS) localStorage.removeItem(k);
     const saved = localStorage.getItem(KEY);
     if (saved) {
       try {
@@ -126,10 +159,12 @@ export function resetMockDb() {
   dbPromise = null;
 }
 
-/** For the Admin page hint only: the demo has no list-users endpoint either, mirroring the real API. */
-export async function mockDirectory() {
-  const db = await getDb();
-  return db.users.map((u) => ({ user_id: u.user_id, name: u.name, email: u.email, roles: u.roles }));
+function addAudit(db: Db, action: string, actor: MockUser | null, target: { user_id?: string; email: string } | null, details: Row = {}) {
+  const id = (db.audit.at(-1)?.id ?? 0) + 1;
+  db.audit.push({
+    id, at: new Date().toISOString(), action, actor_id: actor?.user_id ?? null, actor_email: actor?.email ?? null,
+    target_id: target?.user_id ?? null, target_email: target?.email ?? null, ip: DEMO_IP, details,
+  });
 }
 
 // ---------------- HTTP helpers ----------------
@@ -146,6 +181,7 @@ const problem = (status: number, title: string, detail: string) =>
 const gatewayUnauthorized = () => json(401, { message: 'Unauthorized' });
 const gatewayNotFound = () => json(404, { message: 'Not Found' });
 const publicUser = (u: MockUser) => ({ user_id: u.user_id, name: u.name, email: u.email, roles: u.roles });
+const adminUser = (u: MockUser) => ({ ...publicUser(u), disabled: u.disabled, created_at: u.created_at, updated_at: u.updated_at });
 const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -212,10 +248,13 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     if (db.users.some((x) => x.email.toLowerCase() === email.trim().toLowerCase())) {
       return problem(409, 'Conflict', 'email already registered');
     }
+    const now = new Date().toISOString();
     const user: MockUser = {
       user_id: uuid(), name: name.trim(), email: email.trim(), password_hash: await sha256(password), roles: ['client'], disabled: false,
+      created_at: now, updated_at: now,
     };
     db.users.push(user);
+    addAudit(db, 'auth.register', user, user);
     save(db);
     return json(201, publicUser(user), { location: `/users/${user.user_id}` });
   }
@@ -226,7 +265,14 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     }
     const user = db.users.find((x) => x.email.toLowerCase() === email.trim().toLowerCase());
     const ok = user && user.password_hash === (await sha256(password));
-    if (!user || !ok || user.disabled) return problem(401, 'Unauthorized', 'invalid credentials');
+    if (!user || !ok || user.disabled) {
+      const reason = !user ? 'unknown_email' : !ok ? 'bad_password' : 'account_disabled';
+      addAudit(db, 'auth.login_failed', null, user ?? { email: email.trim() }, { reason });
+      save(db);
+      return problem(401, 'Unauthorized', 'invalid credentials');
+    }
+    addAudit(db, 'auth.login', user, user);
+    save(db);
     return json(200, { access_token: signToken(user), token_type: 'Bearer', expires_in: 3600 });
   }
   if (path === '/users' && method === 'GET') {
@@ -247,11 +293,98 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
   }
 
   // ---- Everything below sits behind the JWT authorizer ----
-  const known = ['users', 'events', 'promoters', 'me', 'reviews', 'venues', 'reservations', 'tickets', 'ticketing', 'payments', 'invoices', 'venue-charges'];
+  const known = ['users', 'admin', 'events', 'promoters', 'me', 'reviews', 'venues', 'reservations', 'tickets', 'ticketing', 'payments', 'invoices', 'venue-charges'];
   if (!known.includes(seg[0] ?? '')) return gatewayNotFound();
+  // Like the gateway: /admin/{proxy+} exists only for GET and PATCH.
+  if (seg[0] === 'admin' && (seg.length < 2 || !['GET', 'PATCH'].includes(method))) return gatewayNotFound();
   const caller = authenticate(req);
   if (!caller) return gatewayUnauthorized();
   const has = (r: string) => caller.roles.includes(r);
+  const isActiveAdmin = (u: MockUser) => u.roles.includes('admin') && !u.disabled;
+  const activeAdmins = () => db.users.filter(isActiveAdmin);
+  /** Like requireAdmin in the real service: the token must say admin AND the account must still be one. */
+  const currentAdmin = () => {
+    if (!has('admin')) return null;
+    const me = db.users.find((x) => x.user_id === caller.id);
+    return me && isActiveAdmin(me) ? me : null;
+  };
+
+  // ---- Admin (G4 Users): mirrors the /admin routes of users-service/src/app.js ----
+  if (seg[0] === 'admin') {
+    const admin = currentAdmin();
+    if (!admin) return problem(403, 'Forbidden', 'admin role required');
+    const p = u.searchParams;
+    if (path === '/admin/users' && method === 'GET') {
+      const q = (p.get('q') ?? '').trim().toLowerCase();
+      const role = p.get('role');
+      const status = p.get('status');
+      if (role !== null && !ROLES.includes(role)) return problem(400, 'Bad Request', `role must be one of: ${ROLES.join(', ')}`);
+      if (status !== null && !['active', 'disabled'].includes(status)) return problem(400, 'Bad Request', 'status must be active or disabled');
+      const limit = Math.min(100, Math.max(1, Number.parseInt(p.get('limit') ?? '', 10) || 25));
+      const offset = Math.max(0, Number.parseInt(p.get('offset') ?? '', 10) || 0);
+      const all = db.users
+        .filter((x) => !q || x.name.toLowerCase().includes(q) || x.email.toLowerCase().includes(q))
+        .filter((x) => !role || x.roles.includes(role))
+        .filter((x) => status === null || x.disabled === (status === 'disabled'))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      return json(200, { items: all.slice(offset, offset + limit).map(adminUser), total: all.length, limit, offset });
+    }
+    if (seg[1] === 'users' && seg.length === 3) {
+      const target = UUID_RE.test(seg[2]) ? db.users.find((x) => x.user_id === seg[2]) : undefined;
+      if (method === 'GET') return target ? json(200, adminUser(target)) : problem(404, 'Not Found', 'user not found');
+      const { disabled, reason } = body as { disabled?: unknown; reason?: unknown };
+      if (typeof disabled !== 'boolean') return problem(400, 'Bad Request', 'disabled (true or false) is required');
+      if (reason !== undefined && (typeof reason !== 'string' || reason.length > 500)) {
+        return problem(400, 'Bad Request', 'reason must be text of at most 500 characters');
+      }
+      if (disabled && seg[2] === admin.user_id) return problem(409, 'Conflict', 'you cannot suspend your own account');
+      if (!target) return problem(404, 'Not Found', 'user not found');
+      if (target.disabled === disabled) return json(200, adminUser(target));
+      if (disabled && isActiveAdmin(target) && activeAdmins().length <= 1) return problem(409, 'Conflict', 'this is the last active admin');
+      target.disabled = disabled;
+      target.updated_at = new Date().toISOString();
+      addAudit(db, disabled ? 'admin.account_disabled' : 'admin.account_enabled', admin, target,
+        typeof reason === 'string' && reason.trim() ? { reason: reason.trim() } : {});
+      save(db);
+      return json(200, adminUser(target));
+    }
+    if (path === '/admin/audit' && method === 'GET') {
+      const category = p.get('category');
+      const action = p.get('action');
+      const userId = p.get('user');
+      const q = (p.get('q') ?? '').trim().toLowerCase();
+      if (category !== null && !['admin', 'auth', 'account', 'system'].includes(category)) return problem(400, 'Bad Request', 'invalid category');
+      if (userId !== null && !UUID_RE.test(userId)) return problem(400, 'Bad Request', 'user must be an account ID');
+      const before = p.get('before') === null ? Infinity : Number(p.get('before'));
+      const limit = Math.min(200, Math.max(1, Number.parseInt(p.get('limit') ?? '', 10) || 50));
+      const rows = [...db.audit].reverse()
+        .filter((e) => e.id < before)
+        .filter((e) => !category || e.action.startsWith(category + '.'))
+        .filter((e) => !action || e.action === action)
+        .filter((e) => !userId || e.target_id === userId || e.actor_id === userId)
+        .filter((e) => !q || [e.actor_email, e.target_email].some((x) => x?.toLowerCase().includes(q)));
+      const items = rows.slice(0, limit);
+      return json(200, { items, next_before: rows.length > limit ? items[items.length - 1].id : null });
+    }
+    if (path === '/admin/stats' && method === 'GET') {
+      const dayAgo = Date.now() - 864e5;
+      const recent = db.audit.filter((e) => Date.parse(e.at) > dayAgo);
+      const disabledCount = db.users.filter((x) => x.disabled).length;
+      return json(200, {
+        users: {
+          total: db.users.length, active: db.users.length - disabledCount, disabled: disabledCount,
+          new_24h: db.users.filter((x) => Date.parse(x.created_at) > dayAgo).length,
+          new_7d: db.users.filter((x) => Date.parse(x.created_at) > Date.now() - 7 * 864e5).length,
+        },
+        roles: { client: db.users.length, 'venue-manager': db.users.filter((x) => x.roles.includes('venue-manager')).length, admin: activeAdmins().length },
+        sign_ins_24h: {
+          succeeded: recent.filter((e) => e.action === 'auth.login').length,
+          failed: recent.filter((e) => e.action === 'auth.login_failed').length,
+        },
+      });
+    }
+    return problem(404, 'Not Found', 'no such route');
+  }
 
   // /users/{id}, /users/{id}/roles
   if (seg[0] === 'users' && seg.length >= 2) {
@@ -272,20 +405,38 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
       if (typeof email === 'string' && db.users.some((x) => x !== user && x.email.toLowerCase() === email.trim().toLowerCase())) {
         return problem(409, 'Conflict', 'email already registered');
       }
+      const changes: Row = {};
+      if (typeof name === 'string' && name.trim() !== user.name) changes.name = { before: user.name, after: name.trim() };
+      if (typeof email === 'string' && email.trim() !== user.email) changes.email = { before: user.email, after: email.trim() };
       if (typeof name === 'string') user.name = name.trim();
       if (typeof email === 'string') user.email = email.trim();
+      user.updated_at = new Date().toISOString();
+      if (Object.keys(changes).length) addAudit(db, 'account.updated', user, user, changes);
       save(db);
       return json(200, publicUser(user));
     }
     if (seg.length === 3 && seg[2] === 'roles' && method === 'PATCH') {
-      if (!has('admin')) return problem(403, 'Forbidden', 'admin role required');
+      const admin = currentAdmin();
+      if (!admin) return problem(403, 'Forbidden', 'admin role required');
       const roles = (body as { roles?: unknown }).roles;
-      if (!Array.isArray(roles) || roles.length === 0 || !roles.every((r) => ALLOWED_ROLES.includes(r))) {
-        return problem(400, 'Bad Request', `roles must be a non-empty subset of ${ALLOWED_ROLES.join(', ')}`);
+      if (!Array.isArray(roles) || !roles.every((r) => typeof r === 'string' && ROLES.includes(r))) {
+        return problem(400, 'Bad Request', `roles must be a list of: ${ROLES.join(', ')}`);
       }
-      const user = UUID_RE.test(id) ? db.users.find((x) => x.user_id === id) : undefined;
+      if (!UUID_RE.test(id)) return problem(404, 'Not Found', 'user not found');
+      const next = normalizeRoles(roles as string[]);
+      if (id === admin.user_id && !next.includes('admin')) {
+        return problem(409, 'Conflict', 'you cannot remove your own admin role; ask another admin');
+      }
+      const user = db.users.find((x) => x.user_id === id);
       if (!user) return problem(404, 'Not Found', 'user not found');
-      user.roles = [...new Set(roles as string[])];
+      if (user.roles.join() === next.join()) return json(200, publicUser(user));
+      if (!next.includes('admin') && isActiveAdmin(user) && activeAdmins().length <= 1) {
+        return problem(409, 'Conflict', 'this is the last active admin; make someone else admin first');
+      }
+      const before = user.roles;
+      user.roles = next;
+      user.updated_at = new Date().toISOString();
+      addAudit(db, 'admin.roles_changed', admin, user, { before, after: next });
       save(db);
       return json(200, publicUser(user));
     }
@@ -295,7 +446,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
   // ---- Events (G2) ----
   if (seg[0] === 'events') {
     if (seg.length === 1 && method === 'POST') {
-      if (!has('promoter') && !has('admin')) return problem(403, 'Forbidden', 'promoter role required');
+      if (!has('venue-manager')) return problem(403, 'Forbidden', 'venue-manager role required');
       const b = body as Row;
       if (!isStr(b.title, 200)) return problem(400, 'Bad Request', 'title is required');
       if (typeof b.starts_at !== 'string' || isNaN(Date.parse(b.starts_at))) return problem(400, 'Bad Request', 'starts_at must be an ISO date');
@@ -315,7 +466,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     if (!e) return problem(404, 'Not Found', 'event not found');
     if (seg.length === 2 && method === 'GET') return json(200, e);
     if (seg.length === 2 && method === 'DELETE') {
-      if (e.promoter_id !== caller.id && !has('admin')) return problem(403, 'Forbidden', 'not the event promoter');
+      if (e.promoter_id !== caller.id && !has('admin')) return problem(403, 'Forbidden', 'not your event');
       e.status = 'cancelled';
       save(db);
       return json(200, e);
@@ -327,7 +478,8 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     return problem(404, 'Not Found', 'try GET /me/events');
   }
   if (path === '/promoters' && method === 'GET') {
-    return json(200, db.users.filter((x) => x.roles.includes('promoter')).map((x) => ({
+    // G2's endpoint name; in this platform the people who run events are venue managers.
+    return json(200, db.users.filter((x) => x.roles.includes('venue-manager')).map((x) => ({
       promoter_id: x.user_id, name: x.name, events: db.events.filter((e) => e.promoter_id === x.user_id).length,
     })));
   }

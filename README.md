@@ -19,6 +19,25 @@ What works against the real backend:
 | Register, login, JWT, profile, admin role changes | G4 (us) | Ready: matches our Users service exactly. |
 | Events, reservations, payments, reviews, venues | G1, G2, G3, G5 | Not yet. `cdk.json` still points these routes at placeholder URLs, and the frontend guesses their API formats, so these pages may need changes once those services exist. |
 
+## Roles and access
+
+People who are not signed in are **guests**. Every account has **client**; an admin can add **venue-manager** and **admin** on top.
+
+| | Guest | Client | Venue manager | Admin |
+|---|---|---|---|---|
+| Browse events, sign up, sign in | ✓ | ✓ | ✓ | ✓ |
+| Own profile, tickets, billing, reviews | | ✓ | ✓ | ✓ |
+| Event studio (create and manage own events) | | | ✓ | |
+| Venues and venue charges | | | ✓ | ✓ |
+| Users: search accounts, grant venue-manager/admin, suspend | | | | ✓ |
+| Activity log, system status, API console | | | | ✓ |
+
+- The rules are enforced by the services, not by the frontend: the Users service checks them for `/admin/*` and role changes, and other groups' services must check the `X-User-Roles` header for theirs. The frontend only hides what you cannot use.
+- Admin actions check the admin's **current** account in the database, so removing or suspending an admin takes effect at once. Everywhere else, a new role or a removed one applies at the person's next sign-in (tokens last 1 hour).
+- Safety rules: an admin cannot remove their own admin role or suspend themselves, and the last active admin cannot be removed.
+- Everything is recorded in the activity log: sign-ups, sign-ins, failed sign-ins (with the reason), profile changes and admin actions. Sign-in events are kept 90 days; admin actions are kept.
+- **First admin on AWS:** register on the site, then run `bash scripts/make-admin.sh you@mail.com` from `dcn_architecture/` (needs AWS credentials; also the recovery path if no admin can sign in). After that, admins manage roles in the app.
+
 ## Deployed site
 
 The frontend is hosted on S3 + CloudFront (stack `DcnFrontendStack`): https://d1ttfjw3d5itsj.cloudfront.net

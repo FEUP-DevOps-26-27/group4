@@ -14,6 +14,7 @@ export const GATEWAY_DOMAINS: GatewayDomain[] = [
   { prefix: '/users/{id}', owner: 'G4', service: 'Users', access: 'jwt' },
   { prefix: '/.well-known/openid-configuration', owner: 'G4', service: 'Users', access: 'public' },
   { prefix: '/.well-known/jwks.json', owner: 'G4', service: 'Users', access: 'public' },
+  { prefix: '/admin', owner: 'G4', service: 'Users', access: 'jwt', note: 'Admins only (GET, PATCH)' },
   { prefix: '/events', owner: 'G2', service: 'Events', access: 'public', note: 'GET is public; writes need a JWT' },
   { prefix: '/promoters', owner: 'G2', service: 'Events', access: 'jwt' },
   { prefix: '/me', owner: 'G2', service: 'Events', access: 'jwt' },
@@ -27,14 +28,19 @@ export const GATEWAY_DOMAINS: GatewayDomain[] = [
   { prefix: '/venue-charges', owner: 'G3', service: 'Billing', access: 'jwt' },
 ];
 
-export const ROLES = ['client', 'promoter', 'venue-manager', 'admin'] as const;
+/**
+ * Same list and order as the Users service (users-service/src/lib.js). Every account has "client";
+ * "venue-manager" and "admin" are added on top. People who are not signed in are guests and have no roles.
+ */
+export const ROLES = ['client', 'venue-manager', 'admin'] as const;
 export type Role = (typeof ROLES)[number];
+/** Roles an admin can grant or remove: "client" is always kept. */
+export const GRANTABLE_ROLES = ['venue-manager', 'admin'] as const satisfies readonly Role[];
 
 export const ROLE_INFO: Record<Role, { label: string; description: string; tone: string }> = {
-  client: { label: 'Client', description: 'Browse events, reserve tickets, pay and review.', tone: 'bg-sky-50 text-sky-800 ring-sky-200' },
-  promoter: { label: 'Promoter', description: 'Create and manage events.', tone: 'bg-violet-50 text-violet-800 ring-violet-200' },
-  'venue-manager': { label: 'Venue manager', description: 'Manage venues and venue charges.', tone: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
-  admin: { label: 'Admin', description: 'Manage user roles across the platform.', tone: 'bg-amber-50 text-amber-900 ring-amber-200' },
+  client: { label: 'Client', description: 'Browse events, reserve tickets, pay and review. Every account has it.', tone: 'bg-sky-50 text-sky-800 ring-sky-200' },
+  'venue-manager': { label: 'Venue manager', description: 'Run events (Event studio), manage venues and see venue charges.', tone: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  admin: { label: 'Admin', description: 'Manage accounts and roles, venues, and see the activity log and system tools.', tone: 'bg-amber-50 text-amber-900 ring-amber-200' },
 };
 
 export function ownerOf(path: string): GatewayDomain | undefined {
