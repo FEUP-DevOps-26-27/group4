@@ -47,6 +47,10 @@ const dbUser = (extra = {}) => ({
   password_hash: bcrypt.hashSync('secret-pass', 4), ...extra,
 });
 const duplicateEmail = () => Object.assign(new Error('duplicate'), { code: '23505' });
+// register runs two signup-limit queries before the INSERT: delete old signups, then count recent ones.
+const signupCheck = (recent = 0) => mockQuery
+  .mockResolvedValueOnce({ rows: [] })
+  .mockResolvedValueOnce({ rows: [{ n: recent, retry_after: 1800 }] });
 
 beforeEach(() => {
   mockQuery.mockReset();
@@ -75,14 +79,14 @@ describe('POST /users/register', () => {
   const body = { name: 'Ada', email: 'ada@example.com', password: 'secret-pass' };
 
   test('201, role is always client, password hash is not returned', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [dbUser()] });
+    signupCheck().mockResolvedValueOnce({ rows: [dbUser()] });
     const res = await request(api).post('/users/register').send({ ...body, roles: ['admin'] });
     expect(res.status).toBe(201);
     expect(res.headers.location).toBe(`/users/${ID}`);
     expect(res.body.roles).toEqual(['client']);
     expect(res.body.password_hash).toBeUndefined();
-    expect(mockQuery.mock.calls[0][0]).toContain("ARRAY['client']");
-    expect(mockQuery.mock.calls[0][1][3]).toMatch(/^\$2[aby]\$/); // stored as a bcrypt hash
+    expect(mockQuery.mock.calls[2][0]).toContain("ARRAY['client']");
+    expect(mockQuery.mock.calls[2][1][3]).toMatch(/^\$2[aby]\$/); // stored as a bcrypt hash
   });
 
   test('400 when the body is missing', async () => {
@@ -106,8 +110,16 @@ describe('POST /users/register', () => {
   });
 
   test('409 when the email already exists', async () => {
-    mockQuery.mockRejectedValueOnce(duplicateEmail());
+    signupCheck().mockRejectedValueOnce(duplicateEmail());
     expect((await request(api).post('/users/register').send(body)).status).toBe(409);
+  });
+
+  test('429 with Retry-After when too many accounts were created from this IP', async () => {
+    signupCheck(5);
+    const res = await request(api).post('/users/register').send(body);
+    expect(res.status).toBe(429);
+    expect(res.headers['retry-after']).toBe('1800');
+    expect(mockQuery).toHaveBeenCalledTimes(2); // no INSERT
   });
 
   test('500 when the database fails', async () => {
