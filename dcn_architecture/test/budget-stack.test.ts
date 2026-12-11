@@ -14,6 +14,9 @@ function template(brokerName?: string) {
     brokerName,
     brokerMiBPer5Min: 100,
     apiRequestsPer5Min: 10000,
+    websiteComment: 'DCN G4 frontend',
+    websiteMiBPer5Min: 200,
+    websiteRequestsPer5Min: 5000,
   });
   return Template.fromStack(stack);
 }
@@ -50,4 +53,24 @@ test('alarms and budgets may publish to the kill topic, which runs the kill swit
   expect(publishers).toEqual(expect.arrayContaining(['budgets.amazonaws.com', 'cloudwatch.amazonaws.com']));
   t.hasResourceProperties('AWS::SNS::Subscription', { Protocol: 'lambda' });
   t.hasResourceProperties('AWS::SNS::Subscription', { Protocol: 'email' });
+});
+
+test('the website watcher runs every 5 minutes with its limits and may publish to the kill topic', () => {
+  const t = template();
+  t.hasResourceProperties('AWS::Events::Rule', { ScheduleExpression: 'rate(5 minutes)' });
+  t.hasResourceProperties('AWS::Lambda::Function', {
+    Handler: 'index.watchHandler',
+    Environment: { Variables: Match.objectLike({
+      WEBSITE_COMMENT: 'DCN G4 frontend', WEBSITE_MAX_BYTES: String(200 * 1024 * 1024), WEBSITE_MAX_REQUESTS: '5000',
+    }) },
+  });
+  t.hasResourceProperties('AWS::IAM::Policy', { PolicyDocument: { Statement: Match.arrayWith([
+    Match.objectLike({ Action: 'sns:Publish' }),
+  ]) } });
+});
+
+test('the kill switch may disable the website', () => {
+  template().hasResourceProperties('AWS::IAM::Policy', { PolicyDocument: { Statement: Match.arrayWith([
+    Match.objectLike({ Action: ['cloudfront:GetDistributionConfig', 'cloudfront:UpdateDistribution'] }),
+  ]) } });
 });

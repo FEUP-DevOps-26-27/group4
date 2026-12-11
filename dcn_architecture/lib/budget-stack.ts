@@ -7,6 +7,8 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as cw from 'aws-cdk-lib/aws-cloudwatch';
 import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as targets from 'aws-cdk-lib/aws-events-targets';
 
 export interface BudgetStackProps extends cdk.StackProps {
   alertEmail: string;        // told when the kill switch fires
@@ -17,16 +19,19 @@ export interface BudgetStackProps extends cdk.StackProps {
   brokerName?: string;       // deleted by the kill switch; also watched by the traffic alarm
   brokerMiBPer5Min: number;   // broker outgoing data in 5 minutes that fires the kill switch
   apiRequestsPer5Min: number; // API requests in 5 minutes that fire the kill switch
+  websiteComment: string;     // the website's CloudFront distribution, found by its comment
+  websiteMiBPer5Min: number;  // website data served in 5 minutes that fires the kill switch
+  websiteRequestsPer5Min: number;
 }
 
 /**
  * The kill switch, and what fires it:
  * - the cost budgets (created by scripts/budgets.sh: CloudFormation offers AWS::Budgets::Budget only in
  *   us-east-1, which the org SCP blocks), which publish to the topic exported here as KillTopicArn;
- * - alarms on the broker's outgoing traffic and on API requests, the two costs that can grow fast.
- *   Billing data arrives hours late; these react within about 5-10 minutes.
- * The kill switch deletes the broker, stops the database and blocks the API and the Users Lambda
- * (lib/kill-switch/index.js). To bring things back: README.md, "Cost control".
+ * - alarms on the broker's outgoing traffic and on API requests, and a watcher on the website's traffic, the
+ *   costs that can grow fast. Billing data arrives hours late; these react within about 5-10 minutes.
+ * The kill switch deletes the broker, disables the website, stops the database and blocks the API and the
+ * Users Lambda (lib/kill-switch/index.js). To bring things back: README.md, "Cost control".
  */
 export class BudgetStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: BudgetStackProps) {
@@ -52,8 +57,15 @@ export class BudgetStack extends cdk.Stack {
         API_ID: props.apiId,
         DB_ID: props.dbInstanceId,
         BROKER_NAME: props.brokerName ?? '',
+        WEBSITE_COMMENT: props.websiteComment,
       },
     });
+    const anyDistribution = `arn:${this.partition}:cloudfront::${this.account}:distribution/*`;
+    killFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['cloudfront:ListDistributions'], resources: ['*'] }));
+    killFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cloudfront:GetDistributionConfig', 'cloudfront:UpdateDistribution'],
+      resources: [anyDistribution],
+    }));
     killFn.addToRolePolicy(new iam.PolicyStatement({
       actions: ['lambda:PutFunctionConcurrency'],
       resources: [`arn:${this.partition}:lambda:${this.region}:${this.account}:function:${props.usersFunctionName}`],
@@ -107,6 +119,31 @@ export class BudgetStack extends cdk.Stack {
         dimensionsMap: { ApiId: props.apiId }, period: cdk.Duration.minutes(5),
       }),
       props.apiRequestsPer5Min);
+
+    // The website (CloudFront) reports its traffic only in us-east-1, where the organization allows no alarms
+    // or SNS topics. A small Lambda reads it from here every 5 minutes and fires the kill switch when a
+    // 5-minute period goes over a limit.
+    const watchFn = new lambda.Function(this, 'WebsiteWatcher', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'index.watchHandler',
+      timeout: cdk.Duration.seconds(30),
+      code: lambda.Code.fromAsset(path.join(__dirname, 'kill-switch')),
+      environment: {
+        WEBSITE_COMMENT: props.websiteComment,
+        WEBSITE_MAX_BYTES: String(props.websiteMiBPer5Min * 1024 * 1024),
+        WEBSITE_MAX_REQUESTS: String(props.websiteRequestsPer5Min),
+        KILL_TOPIC_ARN: killTopic.topicArn,
+      },
+    });
+    watchFn.addToRolePolicy(new iam.PolicyStatement({
+      actions: ['cloudfront:ListDistributions', 'cloudwatch:GetMetricData'], resources: ['*'],
+    }));
+    killTopic.grantPublish(watchFn);
+    new events.Rule(this, 'WebsiteWatcherSchedule', {
+      description: 'Checks the website traffic every 5 minutes (kill switch)',
+      schedule: events.Schedule.rate(cdk.Duration.minutes(5)),
+      targets: [new targets.LambdaFunction(watchFn, { retryAttempts: 0 })], // the next run is 5 minutes later
+    });
 
     new cdk.CfnOutput(this, 'KillTopicArn', { value: killTopic.topicArn });
   }

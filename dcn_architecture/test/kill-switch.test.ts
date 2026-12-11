@@ -59,3 +59,62 @@ test('one failing step does not stop the others, and the run fails so Lambda ret
   expect(aws.made()).toEqual(expect.arrayContaining(['apigatewayv2.UpdateStage', 'lambda.PutFunctionConcurrency', 'rds.StopDBInstance']));
   expect(log.join('\n')).toMatch(/delete the broker: FAILED AccessDeniedException/);
 });
+
+// ---- Website (CloudFront) ----
+const { watchWebsite } = require('../lib/kill-switch/index.js');
+const SITE = { Id: 'E123', Comment: 'DCN G4 frontend', Enabled: true };
+const siteAnswers = (site: any = SITE) => ({
+  'cloudfront.ListDistributions': () => ({ DistributionList: { Items: [{ Id: 'EOTHER', Comment: 'someone else', Enabled: true }, site] } }),
+  'cloudfront.GetDistributionConfig': () => ({ ETag: 'etag-1', DistributionConfig: { Comment: site.Comment, Enabled: site.Enabled, Origins: { Quantity: 1 } } }),
+});
+
+test('disables our website and keeps the rest of its settings', async () => {
+  const aws = fakeAws(siteAnswers());
+  await killAll(aws.call, { ...ENV, WEBSITE_COMMENT: 'DCN G4 frontend' }, quiet);
+  const update = aws.calls.find(([, c]) => c === 'UpdateDistribution')![2];
+  expect(update).toEqual({ Id: 'E123', IfMatch: 'etag-1', DistributionConfig: { Comment: 'DCN G4 frontend', Enabled: false, Origins: { Quantity: 1 } } });
+});
+
+test('an already disabled website is left alone', async () => {
+  const aws = fakeAws(siteAnswers({ ...SITE, Enabled: false }));
+  await killAll(aws.call, { ...ENV, WEBSITE_COMMENT: 'DCN G4 frontend' }, quiet);
+  expect(aws.made()).not.toContain('cloudfront.UpdateDistribution');
+});
+
+const WATCH_ENV = { WEBSITE_COMMENT: 'DCN G4 frontend', WEBSITE_MAX_BYTES: '1000', WEBSITE_MAX_REQUESTS: '50', KILL_TOPIC_ARN: 'arn:topic' };
+const traffic = (bytes: number[], requests: number[]) => ({
+  ...siteAnswers(),
+  'cloudwatch.GetMetricData': () => ({ MetricDataResults: [{ Id: 'bytes', Values: bytes }, { Id: 'requests', Values: requests }] }),
+});
+
+test('watcher: normal website traffic does nothing', async () => {
+  const aws = fakeAws(traffic([10, 900], [3, 40]));
+  await expect(watchWebsite(aws.call, WATCH_ENV, new Date(), quiet)).resolves.toBe('ok');
+  expect(aws.made()).not.toContain('sns.Publish');
+});
+
+test('watcher: reads the metrics from us-east-1 for our distribution', async () => {
+  const aws = fakeAws(traffic([], []));
+  const calls: any[] = [];
+  await watchWebsite(async (s: string, c: string, input: any, region?: string) => { calls.push([c, region, input]); return aws.call(s, c, input); }, WATCH_ENV, new Date(), quiet);
+  const [, region, input] = calls.find(([c]) => c === 'GetMetricData');
+  expect(region).toBe('us-east-1');
+  expect(input.MetricDataQueries[0].MetricStat.Metric.Dimensions).toEqual([{ Name: 'DistributionId', Value: 'E123' }, { Name: 'Region', Value: 'Global' }]);
+});
+
+test.each([
+  ['data', [1001], [1]],
+  ['requests', [1], [51]],
+])('watcher: one 5-minute period over the %s limit fires the kill switch', async (_what, bytes, requests) => {
+  const aws = fakeAws(traffic(bytes as number[], requests as number[]));
+  await expect(watchWebsite(aws.call, WATCH_ENV, new Date(), quiet)).resolves.toBe('fired the kill switch');
+  expect(aws.calls.find(([, c]) => c === 'Publish')![2]).toMatchObject({ TopicArn: 'arn:topic' });
+});
+
+test('watcher: skips a disabled or missing website', async () => {
+  const disabled = fakeAws(siteAnswers({ ...SITE, Enabled: false }));
+  await watchWebsite(disabled.call, WATCH_ENV, new Date(), quiet);
+  const missing = fakeAws({ 'cloudfront.ListDistributions': () => ({ DistributionList: { Items: [] } }) });
+  await watchWebsite(missing.call, WATCH_ENV, new Date(), quiet);
+  expect([...disabled.made(), ...missing.made()]).toEqual(['cloudfront.ListDistributions', 'cloudfront.ListDistributions']);
+});

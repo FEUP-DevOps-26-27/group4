@@ -26,6 +26,9 @@ new BudgetStack(app, 'DcnBudgetStack', {
   brokerName: dcn.brokerName,
   brokerMiBPer5Min: Number(app.node.tryGetContext('killBrokerMiBPer5Min') ?? 100),
   apiRequestsPer5Min: Number(app.node.tryGetContext('killApiRequestsPer5Min') ?? 10000),
+  websiteComment: FrontendStack.COMMENT,
+  websiteMiBPer5Min: Number(app.node.tryGetContext('killWebsiteMiBPer5Min') ?? 200),
+  websiteRequestsPer5Min: Number(app.node.tryGetContext('killWebsiteRequestsPer5Min') ?? 5000),
 });
 
 // Website (S3 + CloudFront). Only added when the frontend has been built, so backend-only runs

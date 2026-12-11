@@ -19,9 +19,11 @@
   "context": {
     "budgetEmail": "rafaelscpcunha@gmail.com",
     "budgetLimitUsd": 150,
-    "budgetDailyLimitUsd": 8,
+    "budgetDailyLimitUsd": 3,
     "killBrokerMiBPer5Min": 100,
     "killApiRequestsPer5Min": 10000,
+    "killWebsiteMiBPer5Min": 200,
+    "killWebsiteRequestsPer5Min": 5000,
     "g1Url": "https://g1.example.com",
     "g2Url": "https://g2.example.com",
     "g3TicketingUrl": "https://g3-ticketing.example.com",
