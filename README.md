@@ -7,7 +7,7 @@
 
 ## Frontend status
 
-The frontend is a real API client, not just a mock. Every request goes through one function ([`src/lib/api.ts`](frontend/src/lib/api.ts)), which sends it to one of two backends:
+Every request goes through one function ([`src/lib/api.ts`](frontend/src/lib/api.ts)), which sends it to one of two backends:
 
 - **Demo mode** (when environment variable `VITE_API_URL` is empty or missing): an in-browser mock backend answers. It copies our Users service and has sample data for the other groups' domains. It includes demo accounts, and its data is kept in `localStorage`.
 - **Real mode** (when `VITE_API_URL` is set): requests go to the deployed API Gateway. In dev, Vite forwards `/api/*` to the gateway, so no CORS setup is needed.
@@ -18,6 +18,14 @@ What works against the real backend:
 |---|---|---|
 | Register, login, JWT, profile, admin role changes | G4 (us) | Ready: matches our Users service exactly. |
 | Events, reservations, payments, reviews, venues | G1, G2, G3, G5 | Not yet. `cdk.json` still points these routes at placeholder URLs, and the frontend guesses their API formats, so these pages may need changes once those services exist. |
+
+## Deployed site
+
+The frontend is hosted on S3 + CloudFront (stack `DcnFrontendStack`): https://d1ttfjw3d5itsj.cloudfront.net
+
+- **Automatic:** every push to `main` that changes `frontend/` or `dcn_architecture/` runs [the workflow](.github/workflows/deploy-infra.yml). It deploys the backend first, then builds the frontend against the live gateway and publishes it. Pull requests only check that it builds.
+- **By hand:** `bash scripts/deploy-frontend.sh` from `dcn_architecture/` (needs Node 22+, the AWS CLI and credentials). It deploys the frontend stack only.
+- If the site's address ever changes, add the new one to `frontendOrigins` in [`cdk.json`](dcn_architecture/cdk.json) and redeploy the backend, or the gateway's CORS blocks the site's API calls.
 
 ## Run the frontend
 

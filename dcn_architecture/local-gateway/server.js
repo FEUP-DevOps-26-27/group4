@@ -12,6 +12,39 @@ const ISSUER = env.JWT_ISSUER; // public URL of this gateway, same value the Use
 const AUDIENCE = env.JWT_AUDIENCE || 'dcn-event-platform';
 if (!ISSUER) throw new Error('JWT_ISSUER is required');
 
+// Same list as "frontendOrigins" in cdk.json.
+const ALLOWED_ORIGINS = (env.ALLOWED_ORIGINS || '')
+  .split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+
+// Per-route throttling: [requests per second, burst]. Totals for all callers, like API Gateway.
+// Keep in sync with routeSettings in lib/dcn-stack.ts.
+const ROUTE_LIMITS = {
+  'POST /users/register': [2, 10],
+  'POST /users/login': [5, 15],
+};
+const buckets = new Map();
+function takeToken(routeKey) {
+  const limit = ROUTE_LIMITS[routeKey];
+  if (!limit) return true;
+  const [rate, burst] = limit;
+  const now = Date.now() / 1000;
+  const b = buckets.get(routeKey) || { tokens: burst, at: now };
+  b.tokens = Math.min(burst, b.tokens + (now - b.at) * rate);
+  b.at = now;
+  buckets.set(routeKey, b);
+  if (b.tokens < 1) return false;
+  b.tokens -= 1;
+  return true;
+}
+
+// CORS like the HTTP API's corsPreflight: allowed origins get the headers, everyone else gets none,
+// and CORS headers sent by the services are ignored.
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin || !ALLOWED_ORIGINS.includes(origin)) return {};
+  return { 'access-control-allow-origin': origin, vary: 'origin' };
+}
+
 // Fetched from the Users service on the internal network, cached and refreshed on unknown kid.
 const jwks = createRemoteJWKSet(new URL(`${USERS_URL}/.well-known/jwks.json`));
 
@@ -65,7 +98,7 @@ function matchRoute(method, path) {
 
 // API Gateway's own error bodies look like this.
 const reply = (res, status, message) => {
-  res.writeHead(status, { 'content-type': 'application/json' });
+  res.writeHead(status, { 'content-type': 'application/json', ...corsHeaders(res.req) });
   res.end(JSON.stringify({ message }));
 };
 
@@ -86,15 +119,32 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://gateway');
   res.on('finish', () => console.log(`${req.method} ${url.pathname} -> ${res.statusCode} (${Date.now() - started} ms)`));
   try {
+    // CORS preflight is answered by the gateway itself, before routing and auth.
+    if (req.method === 'OPTIONS' && req.headers['access-control-request-method']) {
+      const cors = corsHeaders(req);
+      if (cors['access-control-allow-origin']) {
+        Object.assign(cors, {
+          'access-control-allow-methods': 'DELETE,GET,HEAD,OPTIONS,PATCH,POST,PUT',
+          'access-control-allow-headers': 'authorization,content-type',
+          'access-control-max-age': '3600',
+        });
+      }
+      res.writeHead(204, cors);
+      return res.end();
+    }
+
     const route = matchRoute(req.method, url.pathname);
     if (!route) return reply(res, 404, 'Not Found');
-    const [, , upKey, secured] = route;
+    const [routeMethod, routePath, upKey, secured] = route;
+    if (!takeToken(`${routeMethod} ${routePath}`)) return reply(res, 429, 'Too Many Requests');
 
     const headers = { ...req.headers };
     delete headers['x-user-id'];
     delete headers['x-user-roles'];
     delete headers['x-service-name'];
     delete headers.host;
+    // The Users service reads the client IP from here (per-IP signup limit); never trust the client's value.
+    headers['x-forwarded-for'] = req.socket.remoteAddress || '';
 
     if (secured) {
       const claims = await authorize(req);
@@ -108,7 +158,10 @@ const server = http.createServer(async (req, res) => {
 
     const target = new URL(url.pathname + url.search, base);
     const upReq = http.request(target, { method: req.method, headers }, (upRes) => {
-      res.writeHead(upRes.statusCode, upRes.headers);
+      const outHeaders = Object.fromEntries(
+        Object.entries(upRes.headers).filter(([k]) => !k.startsWith('access-control-')),
+      );
+      res.writeHead(upRes.statusCode, { ...outHeaders, ...corsHeaders(req) });
       upRes.pipe(res);
     });
     upReq.on('error', (e) => {

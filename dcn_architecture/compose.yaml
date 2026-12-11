@@ -19,6 +19,10 @@ x-local-secrets: &secrets
   DB_PASSWORD: local-dev-password
   SERVICE_KEY: local-dev-service-key
 
+# Browser origins allowed to use the API (CORS) and the login/register routes. Same role as
+# "frontendOrigins" in cdk.json. Comma-separated.
+x-allowed-origins: &allowed-origins ${ALLOWED_ORIGINS:-http://localhost:5173}
+
 services:
   db:
     image: postgres:16-alpine
@@ -51,6 +55,11 @@ services:
       JWT_ISSUER: http://localhost:8080 # must equal the gateway's JWT_ISSUER
       JWT_AUDIENCE: dcn-event-platform
       JWT_EXPIRES_IN: 1h
+      ALLOWED_ORIGINS: *allowed-origins
+      # Accounts per IP per hour. Higher than on AWS (5) because every local request comes from the same
+      # address. Reset with: docker compose exec db psql -U dcn_admin -d users -c "TRUNCATE signups"
+      SIGNUP_LIMIT_PER_IP: ${SIGNUP_LIMIT_PER_IP:-20}
+      SIGNUP_WINDOW_MINUTES: "60"
       # Only safe because this container has no published port: the gateway is the only way in.
       TRUST_IDENTITY_HEADERS: "true"
     volumes:
@@ -73,6 +82,7 @@ services:
       USERS_URL: http://users:3000
       JWT_ISSUER: http://localhost:8080
       JWT_AUDIENCE: dcn-event-platform
+      ALLOWED_ORIGINS: *allowed-origins
       # Other groups' services, once you can run them (e.g. http://host.docker.internal:4002).
       # Left empty, their routes answer 503.
       G1_URL: ${G1_URL:-}

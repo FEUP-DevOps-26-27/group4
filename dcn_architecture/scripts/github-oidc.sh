@@ -3,12 +3,15 @@
 # Creates the GitHub OIDC identity provider (if missing) and the role "dcn-g4-github-deploy".
 # Safe to re-run: it updates the role's trust and permissions.
 #   bash scripts/github-oidc.sh [owner/repo]
+#   BRANCHES="main my-branch" bash scripts/github-oidc.sh     also let pushes to my-branch deploy
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
 REPO=${1:-FEUP-DevOps-26-27/group4}
 ROLE=dcn-g4-github-deploy
 R=eu-north-1
+BRANCHES=${BRANCHES:-main} # branches allowed to deploy (space-separated)
+SUBS=$(for b in $BRANCHES; do printf '"repo:%s:ref:refs/heads/%s",' "$REPO" "$b"; done)
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 PROVIDER=arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com
 
@@ -18,12 +21,12 @@ if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVI
   echo "Created OIDC provider"
 fi
 
-# Only this repo's main branch (deploy) and its pull requests (diff) may assume the role.
+# Only this repo's deploy branches and its pull requests (diff) may assume the role.
 TRUST=$(cat <<EOF
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"$PROVIDER"},
 "Action":"sts:AssumeRoleWithWebIdentity",
 "Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},
-"StringLike":{"token.actions.githubusercontent.com:sub":["repo:$REPO:ref:refs/heads/main","repo:$REPO:pull_request"]}}}]}
+"StringLike":{"token.actions.githubusercontent.com:sub":[${SUBS}"repo:$REPO:pull_request"]}}}]}
 EOF
 )
 

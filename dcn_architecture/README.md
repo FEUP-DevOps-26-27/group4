@@ -57,7 +57,7 @@ Then log in again: roles are read into the token at login.
 | Runs locally (Docker) | Only on AWS (deploy with `scripts/bootstrap.sh`) |
 |---|---|
 | Users service: register, login, JWT, profiles, roles | The public URL that other groups and the deployed frontend use |
-| API gateway: routes, JWT checks, identity headers | Gateway throttling (20 req/s) and the Lambda Function URL |
+| API gateway: routes, JWT checks, identity headers, CORS, throttling of register/login | Throttling of all other routes (20 req/s) and the Lambda Function URL |
 | PostgreSQL database (+ Adminer to view it) | CloudWatch alarms and the SNS alert emails |
 | RabbitMQ (optional, `--profile broker`) | Budgets and the kill switch |
 | Frontend (`npm run dev` in `frontend/`) | Other groups' services (G1, G2, G3, G5). They are not ours to run: their routes return `503` locally unless you set `G*_URL` to a copy running on your machine. |
@@ -179,6 +179,21 @@ The budgets themselves are **not** in CDK: CloudFormation offers `AWS::Budgets::
 4. Gateway **removes** any client-sent `X-User-Id`, `X-User-Roles`, `X-Service-Name`, then **sets** `X-User-Id` (token `sub` claim) and `X-User-Roles` (token `roles` claim) and forwards to the owning service.
 5. `/bookings/*` and `/internal/*` are not routed at all (404).
 
+### Abuse protection on register and login
+
+These two routes need no token, so anyone on the internet can call them. Four layers limit what an outsider can do with them:
+
+| Layer | Where | Effect |
+|---|---|---|
+| CORS | Gateway (`corsPreflight`) | Browsers only let pages from `frontendOrigins` read our responses. |
+| Origin check | Users service | `POST /users/register` and `/users/login` answer `403` when the browser's `Origin` is not in `frontendOrigins`, so another website's frontend cannot use our login. Requests without `Origin` (curl, servers) are allowed: they could send any `Origin`, so requiring one would add nothing. |
+| Per-route throttling | Gateway (`routeSettings`) | Register: 2 req/s, burst 10. Login: 5 req/s, burst 15. Totals for all callers. Over the limit → `429`. |
+| Per-IP signup limit | Users service (`signups` table) | At most 5 accounts per IP per hour (20 locally). Over the limit → `429` with `Retry-After`. Rows are deleted after a day. |
+
+The Lambda Function URL refuses register and login (`404`), so the gateway limits cannot be bypassed through it.
+
+What remains possible: a server that is not a browser can still call login and use our tokens, within the limits above. Other groups should always check `iss`, `aud` and `exp` when they verify a token.
+
 ### Gateway routes
 
 | Route | Target | Access |
@@ -223,6 +238,7 @@ dcn-g4-infra/
 | `budgetEmail` | **Required.** Receives budget and alarm emails. Deploy fails while it still contains `example.com`. |
 | `budgetLimitUsd` | Monthly budget limit in USD (default `1`). |
 | `g1Url`, `g2Url`, `g3TicketingUrl`, `g3BillingUrl`, `g5Url` | Base URLs of the other groups' services. Replace the placeholders once they exist. |
+| `frontendOrigins` | Web addresses the frontend is served from, e.g. `["http://localhost:5173", "https://app.example.com"]` (scheme, host and port; no path or trailing slash). Used for CORS and the origin check on register/login. Add the deployed frontend's address here, or it cannot log in. Locally: `ALLOWED_ORIGINS` in `compose.yaml`. |
 
 You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 
@@ -232,7 +248,8 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 |---|---|
 | Secret path prefix | `SSM_PREFIX = '/dcn/g4'` (must match `P` in `bootstrap.sh`) |
 | JWT audience | `JWT_AUDIENCE = 'dcn-event-platform'` |
-| Gateway throttling | `defaultRouteSettings` – 20 req/s, burst 40 |
+| Gateway throttling | `defaultRouteSettings` – 20 req/s, burst 40; `routeSettings` – register 2/10, login 5/15 (keep in sync with `ROUTE_LIMITS` in `local-gateway/server.js`) |
+| Signup limit per IP | `SIGNUP_LIMIT_PER_IP` (5) and `SIGNUP_WINDOW_MINUTES` (60) in the Lambda environment |
 | Lambda size / timeout / runtime | 512 MB, 30 s, Node.js 20, ARM64 |
 | Aurora capacity | `serverlessV2MinCapacity: 0`, `serverlessV2MaxCapacity: 1` |
 | Broker | `mq.t3.micro`, RabbitMQ `3.13`, `SINGLE_INSTANCE` |

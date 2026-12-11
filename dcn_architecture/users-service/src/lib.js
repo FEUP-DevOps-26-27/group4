@@ -71,6 +71,13 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_uq ON users (lower(email));
+-- One row per account created, for the per-IP signup limit. Rows older than a day are deleted.
+CREATE TABLE IF NOT EXISTS signups (
+  ip         TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS signups_ip_time ON signups (ip, created_at);
+CREATE INDEX IF NOT EXISTS signups_time ON signups (created_at);
 `;
 
 let poolPromise;

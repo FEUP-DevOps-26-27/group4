@@ -11,3 +11,4 @@ cdk.out
 .env
 diff.txt
 outputs.json
+frontend-outputs.json

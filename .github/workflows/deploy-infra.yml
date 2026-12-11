@@ -1,11 +1,13 @@
-name: Deploy infrastructure
+name: Deploy infrastructure and frontend
 
 on:
   push:
-    branches: [main]
-    paths: ['dcn_architecture/**', '.github/workflows/deploy-infra.yml']
+    # Every branch listed here deploys to the ONE shared stack. Its name must also be allowed in the AWS
+    # role's trust policy: BRANCHES="main <branch>" bash dcn_architecture/scripts/github-oidc.sh
+    branches: [main, feat/cicd-and-local-dev-environment]
+    paths: ['dcn_architecture/**', 'frontend/**', '.github/workflows/deploy-infra.yml']
   pull_request:
-    paths: ['dcn_architecture/**', '.github/workflows/deploy-infra.yml']
+    paths: ['dcn_architecture/**', 'frontend/**', '.github/workflows/deploy-infra.yml']
   workflow_dispatch:
     inputs:
       allow_replace:
@@ -62,8 +64,8 @@ jobs:
         if: github.event_name == 'pull_request'
         run: bash scripts/ci.sh diff
 
-      - name: Deploy (main)
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      - name: Deploy
+        if: github.event_name != 'pull_request'
         env:
           ALLOW_REPLACE: ${{ inputs.allow_replace || 'false' }}
         run: bash scripts/ci.sh deploy
@@ -75,3 +77,58 @@ jobs:
             echo '### CDK diff'; echo '```'; cat diff.txt 2>/dev/null | tail -n 150 || echo 'no diff'; echo '```'
             if [ -f outputs.json ]; then echo '### Stack outputs'; echo '```json'; cat outputs.json; echo '```'; fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The website (S3 + CloudFront, stack DcnFrontendStack). Runs after the backend so it is built
+  # against the gateway that was just deployed. Pull requests only check that it builds.
+  frontend:
+    needs: infra
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            dcn_architecture/package-lock.json
+            dcn_architecture/users-service/package-lock.json
+            frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build check (pull requests)
+        if: github.event_name == 'pull_request'
+        working-directory: frontend
+        run: npm run build
+
+      - name: Install CDK dependencies
+        if: github.event_name != 'pull_request'
+        run: npm ci
+
+      # The CDK app always builds every stack, and DcnStack needs this bundle (it is not redeployed here).
+      - name: Build Users Lambda bundle
+        if: github.event_name != 'pull_request'
+        working-directory: dcn_architecture/users-service
+        run: npm ci && npm run build
+
+      - name: AWS credentials (OIDC)
+        if: github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Builds with VITE_API_URL = the DcnStack ApiUrl output, then deploys DcnFrontendStack only.
+      - name: Deploy frontend
+        if: github.event_name != 'pull_request'
+        run: bash scripts/deploy-frontend.sh
+
+      - name: Summary
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          if [ -f frontend-outputs.json ]; then
+            { echo '### Frontend'; echo '```json'; cat frontend-outputs.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
