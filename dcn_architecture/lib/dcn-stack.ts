@@ -229,7 +229,8 @@ export class DcnStack extends cdk.Stack {
     // Amazon MQ cannot be paused. "brokerEnabled": false in cdk.json deletes it to stop billing;
     // turning it back on creates a NEW broker with a NEW endpoint (re-share it with the groups).
     const brokerEnabled = String(this.node.tryGetContext('brokerEnabled') ?? 'true') !== 'false';
-    const brokerName = 'dcn-g4-rabbitmq-2';
+    // A new name makes CloudFormation create a fresh broker: rabbitmq-2 was deleted outside CloudFormation (2026-12-11).
+    const brokerName = 'dcn-g4-rabbitmq-3';
     const broker = !brokerEnabled ? undefined : new mq.CfnBroker(this, 'Broker', {
       brokerName,
       engineType: 'RABBITMQ',

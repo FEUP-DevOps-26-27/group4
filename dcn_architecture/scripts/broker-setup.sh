@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 
 set -a; [ -f .env ] && . ./.env; set +a
 R=${AWS_REGION:-eu-north-1}
-NAME=${BROKER_NAME:-dcn-g4-rabbitmq-2}
+NAME=${BROKER_NAME:-dcn-g4-rabbitmq-3}
 
 ID=$(aws mq list-brokers --region "$R" --query "BrokerSummaries[?BrokerName=='$NAME'].BrokerId" --output text)
 [ -n "$ID" ] && [ "$ID" != "None" ] || { echo "No broker named $NAME in $R" >&2; exit 1; }
