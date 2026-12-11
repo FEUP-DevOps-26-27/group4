@@ -1,0 +1,79 @@
+name: CI - Tests, OpenAPI Lint & Security
+
+# Checks only: no AWS access here. Deploying is in deploy-infra.yml.
+on:
+  # Only main on push: a branch with an open pull request is already checked by pull_request,
+  # so pushing to every branch would run everything twice.
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  gitleaks:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # scan the whole history, not only the last commit
+
+      # Uses the Gitleaks CLI binary directly so it runs inside GitHub Organizations
+      # (such as FEUP-DevOps-26-27) without requiring a GITLEAKS_LICENSE secret.
+      # The checksum is from the release's gitleaks_<version>_checksums.txt: update both together.
+      - name: Run Gitleaks
+        run: |
+          GITLEAKS_VERSION=8.30.0
+          GITLEAKS_SHA256=79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e
+          curl -sSfLo gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git -v --redact .
+          rm -f gitleaks gitleaks.tar.gz
+
+  users-service:
+    name: Users Service - OpenAPI Lint & Tests (>=50% Coverage)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dcn_architecture/users-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dcn_architecture/users-service/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Runs from this folder so Redocly picks up redocly.yaml next to the spec.
+      - name: Lint OpenAPI specification
+        run: npm run lint:api
+
+      # Coverage thresholds (50%) are set in package.json under "jest"; Jest fails below them.
+      - name: Unit tests with coverage
+        run: npm run test:coverage
+
+  docker-build:
+    name: Docker Compose Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dcn_architecture
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate docker-compose configuration
+        run: docker compose -f compose.yaml config --quiet
+
+      - name: Build all Docker Compose images
+        run: docker compose -f compose.yaml build
