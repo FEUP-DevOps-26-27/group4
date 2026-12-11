@@ -144,10 +144,11 @@ export class DcnStack extends cdk.Stack {
       identitySource: ['$request.header.Authorization'],
     });
 
-    // Public routes: strip any client-supplied identity headers.
+    // Public routes and other groups' routes: strip any client-supplied identity headers.
     const strip = () => new apigw.ParameterMapping()
       .removeHeader('X-User-Id').removeHeader('X-User-Roles').removeHeader('X-Service-Name');
-    // Protected routes: overwrite identity headers from token claims; Gateway never sets X-Service-Name.
+    // Users service routes only: overwrite identity headers from token claims; Gateway never sets X-Service-Name.
+    // The Users service can trust them because it can tell Gateway requests from Function URL ones.
     const trusted = () => new apigw.ParameterMapping()
       .overwriteHeader('X-User-Id', apigw.MappingValue.contextVariable('authorizer.claims.sub'))
       .overwriteHeader('X-User-Roles', apigw.MappingValue.contextVariable('authorizer.claims.roles')) // comma-separated string claim
@@ -197,13 +198,16 @@ export class DcnStack extends cdk.Stack {
       [g3Ticketing, ['reservations', 'tickets', 'ticketing']],
       [g3Billing, ['payments', 'invoices', 'venue-charges']],
     ];
+    // Other groups get the token only (Authorization is forwarded unchanged), no X-User-* headers: their
+    // services are on public URLs, so anyone could send those headers directly. They must verify the token
+    // and read the user and roles from it.
     for (const [base, prefixes] of protectedPrefixes) {
       for (const p of prefixes) {
         // GET /events is public (catalogue search, below), so the secured root route leaves GET out there.
         route(p === 'events' ? SECURED.filter((m) => m !== GET) : SECURED, `/${p}`,
-          new integ.HttpUrlIntegration(`${p}-root`, `${base}/${p}`, { parameterMapping: trusted() }), true);
+          new integ.HttpUrlIntegration(`${p}-root`, `${base}/${p}`, { parameterMapping: strip() }), true);
         route(SECURED, `/${p}/{proxy+}`,
-          new integ.HttpUrlIntegration(`${p}-proxy`, `${base}/${p}/{proxy}`, { parameterMapping: trusted() }), true);
+          new integ.HttpUrlIntegration(`${p}-proxy`, `${base}/${p}/{proxy}`, { parameterMapping: strip() }), true);
       }
     }
     // Public catalogue search (no token needed)

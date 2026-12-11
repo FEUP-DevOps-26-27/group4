@@ -32,7 +32,7 @@ People who are not signed in are **guests**. Every account has **client**; an ad
 | Users: search accounts, grant venue-manager/admin, suspend | | | | ✓ |
 | Activity log, system status, API console | | | | ✓ |
 
-- The rules are enforced by the services, not by the frontend: the Users service checks them for `/admin/*` and role changes, and other groups' services must check the `X-User-Roles` header for theirs. The frontend only hides what you cannot use.
+- The rules are enforced by the services, not by the frontend: the Users service checks them for `/admin/*` and role changes, and other groups' services must verify the token and check its `roles` claim for theirs (the Gateway sends them no `X-User-*` headers). The frontend only hides what you cannot use.
 - Admin actions check the admin's **current** account in the database, so removing or suspending an admin takes effect at once. Everywhere else, a new role or a removed one applies at the person's next sign-in (tokens last 1 hour).
 - Safety rules: an admin cannot remove their own admin role or suspend themselves, and the last active admin cannot be removed.
 - Everything is recorded in the activity log: sign-ups, sign-ins, failed sign-ins (with the reason), profile changes and admin actions. Sign-in events are kept 90 days; admin actions are kept.
