@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: 'users-service'
+    scheme: https
+    metrics_path: '/metrics'
+    static_configs:
+      - targets:
+          - 'lo3ybtubmd.execute-api.eu-north-1.amazonaws.com'

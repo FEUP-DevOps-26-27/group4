@@ -3,13 +3,17 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { env, secrets, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles } = require('./lib');
+const { metricsMiddleware, metricsHandler } = require('./metrics');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10); // equalises login timing for unknown emails
 
+
+
 const app = express();
 app.disable('x-powered-by');
+app.use(metricsMiddleware);
 app.use(express.json({ limit: '100kb' }));
 
 const problem = (res, status, title, detail) =>
@@ -175,7 +179,15 @@ app.get('/users', wrap(async (req, res) => {
   if (!rows[0]) return problem(res, 404, 'Not Found', 'user not found');
   res.json(publicUser(rows[0]));
 }));
+const serveMetrics = wrap(async (req, res) => {
+  if (req.viaFunctionUrl && !(await isInternal(req))) {
+    return problem(res, 404, 'Not Found', 'no such route');
+  }
+  return metricsHandler(req, res);
+});
 
+app.get('/metrics', serveMetrics);
+app.get('/users/metrics', serveMetrics);
 // ---- getUserProfile (owner or internal) ----
 app.get('/users/:id', wrap(async (req, res) => {
   const { id } = req.params;
@@ -188,6 +200,8 @@ app.get('/users/:id', wrap(async (req, res) => {
   if (!rows[0]) return problem(res, 404, 'Not Found', 'user not found');
   res.json(publicUser(rows[0]));
 }));
+
+
 
 // ---- updateUserProfile (owner) ----
 app.patch('/users/:id', wrap(async (req, res) => {

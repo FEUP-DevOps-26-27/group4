@@ -179,6 +179,7 @@ export class DcnStack extends cdk.Stack {
     route(apigw.HttpMethod.GET, '/users', usersPublic, false); // ?email= lookup, protected by X-Service-Key in the app
     const openidRoutes = route(apigw.HttpMethod.GET, '/.well-known/openid-configuration', usersPublic, false);
     const jwksRoutes = route(apigw.HttpMethod.GET, '/.well-known/jwks.json', usersPublic, false);
+    route(apigw.HttpMethod.GET, '/metrics', usersPublic, false);
     const usersProxyRoutes = route(SECURED, '/users/{proxy+}', usersSecured, true);
     // Admin tools (user directory, suspend accounts, activity log). The Users service also checks the
     // caller is a current admin in its database; only the methods it uses are routed.
