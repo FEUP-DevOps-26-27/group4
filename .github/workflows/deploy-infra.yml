@@ -2,7 +2,8 @@ name: Deploy infrastructure and frontend
 
 on:
   push:
-    # Only main deploys to the ONE shared stack; pull requests run the diff and build checks.
+    # Only main deploys to the ONE shared stack (and is the only ref the AWS role trusts).
+    # Pull requests run build checks without AWS access.
     # To let another branch deploy, list it here and in the AWS role's trust policy:
     # BRANCHES="main <branch>" bash dcn_architecture/scripts/github-oidc.sh
     branches: [main]
@@ -55,15 +56,19 @@ jobs:
       - name: Type-check
         run: npm run build
 
+      # Pull requests get no AWS access: a PR runs the workflow file from its own branch, so AWS
+      # credentials there would let anyone who can push a branch deploy without review. They only check
+      # that the CloudFormation template builds. The CDK diff runs on main, just before deploying.
+      - name: Synthesize (pull requests)
+        if: github.event_name == 'pull_request'
+        run: npx cdk synth --quiet
+
       - name: AWS credentials (OIDC)
+        if: github.event_name != 'pull_request'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Diff (pull requests)
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci.sh diff
 
       - name: Deploy
         if: github.event_name != 'pull_request'
@@ -72,7 +77,7 @@ jobs:
         run: bash scripts/ci.sh deploy
 
       - name: Summary
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         run: |
           {
             echo '### CDK diff'; echo '```'; cat diff.txt 2>/dev/null | tail -n 150 || echo 'no diff'; echo '```'

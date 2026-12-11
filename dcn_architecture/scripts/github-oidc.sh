@@ -8,10 +8,24 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 
 REPO=${1:-FEUP-DevOps-26-27/group4}
+# Our GitHub organisation sends token subjects with immutable numeric IDs, for example
+#   repo:FEUP-DevOps-26-27@330094479/group4@1480564805:ref:refs/heads/main
+# (owner@owner_id/repo@repo_id). The IDs stop a deleted-and-recreated org or repo with the same
+# name from getting this role. Find them in a failed AssumeRoleWithWebIdentity event in CloudTrail,
+# or at https://api.github.com/repos/<owner>/<repo> (owner.id and id).
+OWNER_ID=${OWNER_ID:-330094479}
+REPO_ID=${REPO_ID:-1480564805}
 ROLE=dcn-g4-github-deploy
 R=eu-north-1
 BRANCHES=${BRANCHES:-main} # branches allowed to deploy (space-separated)
-SUBS=$(for b in $BRANCHES; do printf '"repo:%s:ref:refs/heads/%s",' "$REPO" "$b"; done)
+# Each allowed context in both forms: with IDs (what our org sends now) and plain (GitHub's default).
+SUBJECT_REPOS=("${REPO%%/*}@$OWNER_ID/${REPO#*/}@$REPO_ID" "$REPO")
+SUBS=$(for r in "${SUBJECT_REPOS[@]}"; do
+  for b in $BRANCHES; do printf '"repo:%s:ref:refs/heads/%s",' "$r" "$b"; done
+done)
+# Pull requests are deliberately NOT trusted: a PR runs the workflow file from its own branch, so
+# anyone who can push a branch could deploy without review. PR checks in CI run without AWS access.
+SUBS=${SUBS%,}
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 PROVIDER=arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com
 
@@ -21,12 +35,12 @@ if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVI
   echo "Created OIDC provider"
 fi
 
-# Only this repo's deploy branches and its pull requests (diff) may assume the role.
+# Only pushes to this repo's deploy branches may assume the role.
 TRUST=$(cat <<EOF
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"$PROVIDER"},
 "Action":"sts:AssumeRoleWithWebIdentity",
 "Condition":{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},
-"StringLike":{"token.actions.githubusercontent.com:sub":[${SUBS}"repo:$REPO:pull_request"]}}}]}
+"StringLike":{"token.actions.githubusercontent.com:sub":[${SUBS}]}}}]}
 EOF
 )
 
