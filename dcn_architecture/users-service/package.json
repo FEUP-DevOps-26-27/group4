@@ -4,7 +4,8 @@
   "private": true,
   "main": "src/index.js",
   "scripts": {
-    "build": "esbuild src/index.js --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@aws-sdk/* --external:pg-native"
+    "build": "esbuild src/index.js --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@aws-sdk/* --external:pg-native",
+    "lint:api": "redocly lint openapi.yaml"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -15,6 +16,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-ssm": "^3.700.0",
+    "@redocly/cli": "^2.90.0",
     "esbuild": "^0.24.0"
   }
 }
