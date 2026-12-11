@@ -1,0 +1,101 @@
+name: CI - Tests, OpenAPI Lint & Security
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  gitleaks:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Uses the Gitleaks CLI binary directly so it runs inside GitHub Organizations
+      # (such as feup-devops-26-27) without requiring a GITLEAKS_LICENSE secret.
+      - name: Run Gitleaks
+        run: |
+          GITLEAKS_VERSION=8.30.0
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz gitleaks
+          ./gitleaks git -v --redact .
+          rm -f gitleaks
+
+  openapi-lint:
+    name: OpenAPI Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Lint OpenAPI specification
+        run: |
+          SPEC=$(find dcn_architecture/users-service -maxdepth 2 \( -name 'openapi.json' -o -name 'openapi.yaml' -o -name 'openapi.yml' \) | head -n 1)
+          if [ -z "$SPEC" ]; then
+            echo "::error::No OpenAPI spec (openapi.json or openapi.yaml) found in dcn_architecture/users-service"
+            exit 1
+          fi
+          npx --yes @redocly/cli@latest lint "$SPEC"
+
+  users-service-tests:
+    name: Users Service Tests (>=50% Coverage)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dcn_architecture/users-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dcn_architecture/users-service/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build bundle
+        run: npm run build
+
+      - name: Run unit tests and enforce 50% coverage
+        run: |
+          node --test \
+            --experimental-test-coverage \
+            --test-coverage-include="src/**/*.js" \
+            --test-coverage-lines=50 \
+            --test-coverage-branches=50 \
+            --test-coverage-functions=50 \
+            test/*.test.js
+
+  docker-build:
+    name: Docker Compose Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dcn_architecture
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare environment file if missing
+        run: |
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Validate docker-compose configuration
+        run: docker compose -f compose.yaml config --quiet
+
+      - name: Build all Docker Compose images
+        run: docker compose -f compose.yaml build
