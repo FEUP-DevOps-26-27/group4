@@ -128,12 +128,24 @@ if (EXPORT) {
 
 const auth = 'Basic ' + Buffer.from(`${ADMIN}:${env.BROKER_ADMIN_PASSWORD}`).toString('base64');
 const v = encodeURIComponent(VHOST);
+// The Amazon MQ console closes idle keep-alive connections, and fetch can then fail with UND_ERR_SOCKET on
+// the next request. Every call here is a GET or an idempotent PUT, so a network error is retried.
+async function send(method, path, body) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetch(`${API}/api/${path}`, {
+        method,
+        headers: { authorization: auth, 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      if (attempt >= 3) throw e;
+      await new Promise((r) => setTimeout(r, 500 * attempt));
+    }
+  }
+}
 async function api(method, path, body) {
-  const res = await fetch(`${API}/api/${path}`, {
-    method,
-    headers: { authorization: auth, 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const res = await send(method, path, body);
   if (method === 'GET' && res.status === 404) return null;
   if (!res.ok) throw new Error(`${method} /api/${path}: ${res.status} ${await res.text()}`);
   const text = await res.text();
@@ -193,4 +205,9 @@ async function main() {
   if (STORE === 'ssm' && !DRY) console.log(`Passwords: SSM Parameter Store, ${ssmName('<user>')} (SecureString, ${REGION}).`);
 }
 
-main().catch((e) => { console.error(e.message); process.exit(1); });
+main().catch((e) => {
+  // fetch() errors say only "fetch failed"; the reason (DNS, TLS, connection refused...) is in e.cause.
+  const cause = e.cause ? ` (${e.cause.code || e.cause.message})` : '';
+  console.error(e.message + cause);
+  process.exit(1);
+});
