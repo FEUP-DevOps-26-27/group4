@@ -31,19 +31,22 @@ function probes(sub?: string): Probe[] {
   ];
 }
 
-type Verdict = 'up' | 'auth' | 'missing' | 'down' | 'skipped' | 'demo';
+type Verdict = 'up' | 'auth' | 'notImplemented' | 'missing' | 'down' | 'skipped' | 'demo';
 function verdictOf(r: RawResponse | undefined, skipped: boolean): Verdict | undefined {
   if (skipped) return 'skipped';
   if (!r) return undefined;
   if (r.status === 503 && r.headers['x-demo-backend']) return 'demo';
   if (r.status >= 200 && r.status < 300) return 'up';
   if (r.status === 401 || r.status === 403) return 'auth';
+  // 501 comes from the service itself: it answered, the route just isn't built yet.
+  if (r.status === 501) return 'notImplemented';
   if (r.status === 404 || r.status === 405) return 'missing';
   return 'down';
 }
 const VERDICT = {
   up: { label: 'Operational', icon: CheckCircle2, cls: 'text-emerald-600' },
   auth: { label: 'Reachable, access denied', icon: CircleAlert, cls: 'text-amber-600' },
+  notImplemented: { label: 'Reachable, not implemented yet', icon: CircleAlert, cls: 'text-amber-600' },
   missing: { label: 'Route not found', icon: CircleAlert, cls: 'text-amber-600' },
   down: { label: 'Unavailable', icon: CircleX, cls: 'text-rose-600' },
   skipped: { label: 'Sign in to check', icon: CircleDashed, cls: 'text-ink-400' },
