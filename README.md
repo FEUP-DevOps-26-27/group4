@@ -31,10 +31,10 @@ $env:G5_URL="http://host.docker.internal:4005"; docker compose up -d  # PowerShe
 
 **Signing in** returns `{ "access_token": "<JWT>", "token_type": "Bearer", "expires_in": 3600 }`. Send the token as `Authorization: Bearer <JWT>`.
 
-**Give an account a role** (accounts start as `client`). Use `venue-manager` or `admin`, then sign in again to get a token with the new role:
+**Give an account a role** (accounts start as `client`). Use `promoter` or `admin`, then sign in again to get a token with the new role:
 
 ```bash
-docker compose exec users node -e "require('./src/index.js').handler({task:'grantRole',email:'you@example.org',add:['venue-manager']}).then(console.log)"
+docker compose exec users node -e "require('./src/index.js').handler({task:'grantRole',email:'you@example.org',add:['promoter']}).then(console.log)"
 ```
 
 The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) explains how to verify tokens, the broker rules and the events each group publishes, and gives the AWS addresses.
@@ -77,16 +77,35 @@ What works against the real backend:
 
 ## Roles and access
 
-People who are not signed in are **guests**. Every account has **client**; an admin can add **venue-manager** and **admin** on top.
+People who are not signed in are **guests**. Every account has **client**; an admin can add **promoter** and **admin** on top. Promoters are the people who run events, as in the project diagram and requirements. (This role used to be called `venue-manager`. Accounts that had it became promoters automatically, and the old name is now rejected.)
 
-| | Guest | Client | Venue manager | Admin |
+| | Guest | Client | Promoter | Admin |
 |---|---|---|---|---|
 | Browse events, sign up, sign in | ✓ | ✓ | ✓ | ✓ |
 | Own profile, tickets, billing, reviews | | ✓ | ✓ | ✓ |
-| Event studio (create and manage own events) | | | ✓ | |
-| Venues and venue charges | | | ✓ | ✓ |
-| Users: search accounts, grant venue-manager/admin, suspend | | | | ✓ |
+| Event studio: request places, publish, postpone and cancel own events, see their ratings and reviews | | | ✓ | |
+| Venues: browse places with their ratings, and their reviews on request | | | ✓ | ✓ |
+| Venues: add places | | | | ✓ |
+| Venue charges: what you owe for the rooms you booked (admins see all) | | | ✓ | ✓ |
+| Users: search accounts, grant promoter/admin, suspend | | | | ✓ |
 | Activity log, system status, API console | | | | ✓ |
+
+### What promoters do, and what the frontend expects from the other groups
+
+These follow the requirements ("as a promoter…") and the project diagram. The services belong to G1, G2, G3 and G5, so the formats below are **proposals**: the demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them, and we will adapt the frontend if a group chooses differently.
+
+| Promoter can… | Request | Owner |
+|---|---|---|
+| Request a set of places for an event | `POST /me/room-requests` `{ participants, city, date_from, date_to }` → `{ request_id, places: [{ venue_id, name, city, kind, rooms, capacity, cost_per_day, rating, review_count, available_dates }] }`. G2 forwards it to G5 (the diagram's `Room_request`). | G2 → G5 |
+| Publish the event on one of those places | `POST /events` `{ title, category, description, venue_id, starts_at, participants, price_from, room_request_id }`. 409 if the place is taken that day. | G2 |
+| See places' ratings, and their reviews if asked | `GET /venues` (each place with `rating` and `review_count`), `GET /reviews?venue_id=` | G5, G1 |
+| See ratings and reviews of their own events | `GET /me/events` (each event with `rating` and `review_count`), `GET /reviews?event_id=` | G2, G1 |
+| Postpone an event | `PATCH /events/{id}` `{ starts_at }`: same place, a later date. Status becomes `postponed`. 409 if the place is taken. | G2 → G5 |
+| Cancel an event | `DELETE /events/{id}` | G2 |
+| See what they owe for rooms | `GET /venue-charges`: promoters get only their own | G3 Billing |
+
+- **Places have no owner.** Neither the requirements nor the diagram gives places an owner or manager, so promoters do not add them. Only admins do: `POST /venues` `{ name, city, kind, rooms, capacity, cost_per_day }`, and G5 must check for `admin` in the token. G5 can also load its catalogue at start-up.
+- **Place ratings come from event reviews.** G1 stores the event's place with each review (it learns the place from the "event ended" message), so `GET /reviews?venue_id=` works. G5 can work out `rating` by reading G1's `reviews` exchange, and G2 can do the same for its events.
 
 - The rules are enforced by the services, not by the frontend: the Users service checks them for `/admin/*` and role changes, and other groups' services must verify the token and check its `roles` claim for theirs (the Gateway sends them no `X-User-*` headers). The frontend only hides what you cannot use.
 - Admin actions check the admin's **current** account in the database, so removing or suspending an admin takes effect at once. Everywhere else, a new role or a removed one applies at the person's next sign-in (tokens last 1 hour).

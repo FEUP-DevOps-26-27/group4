@@ -83,12 +83,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             <br />
             <span className="bg-gradient-to-r from-brand-300 to-violet-300 bg-clip-text text-transparent">one platform.</span>
           </h1>
-          <p className="mt-5 text-lg text-ink-300">Find events, reserve tickets, pay, and run events and venues, all with one account.</p>
+          <p className="mt-5 text-lg text-ink-300">Find events, reserve tickets, pay, and run events, all with one account.</p>
           <ul className="mt-10 space-y-4">
             {[
               { icon: CalendarDays, t: 'Discover', d: 'Browse the full events catalogue, no account needed.' },
               { icon: CreditCard, t: 'Reserve & pay', d: 'Tickets, invoices and payments in one place.' },
-              { icon: Megaphone, t: 'Run events', d: 'Venue managers publish events and manage their venues.' },
+              { icon: Megaphone, t: 'Run events', d: 'Promoters request places, publish events and follow their reviews.' },
               { icon: ShieldCheck, t: 'Secure by default', d: 'Signed tokens checked at the gateway on every request.' },
             ].map(({ icon: I, t, d }) => (
               <li key={t} className="flex gap-4">

@@ -7,14 +7,14 @@ const fakeClient = () => ({ query: jest.fn(async () => ({ rows: [] })), release:
 afterEach(() => jest.restoreAllMocks());
 
 describe('roles', () => {
-  test('are client, venue-manager and admin, in that order', () => {
-    expect(ROLES).toEqual(['client', 'venue-manager', 'admin']);
+  test('are client, promoter and admin, in that order', () => {
+    expect(ROLES).toEqual(['client', 'promoter', 'admin']);
   });
 
   test('normalizeRoles always keeps client, removes duplicates and unknown roles, and sorts', () => {
     expect(normalizeRoles([])).toEqual(['client']);
-    expect(normalizeRoles(['admin', 'venue-manager', 'admin'])).toEqual(['client', 'venue-manager', 'admin']);
-    expect(normalizeRoles(['promoter', 'root'])).toEqual(['client']);
+    expect(normalizeRoles(['admin', 'promoter', 'admin'])).toEqual(['client', 'promoter', 'admin']);
+    expect(normalizeRoles(['venue-manager', 'root'])).toEqual(['client']);
   });
 });
 

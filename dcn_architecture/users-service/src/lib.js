@@ -59,9 +59,9 @@ function secrets() {
 }
 
 // ---- Roles ----
-// Every account has "client"; "venue-manager" and "admin" are added on top. Guests (no token) have none.
+// Every account has "client"; "promoter" and "admin" are added on top. Guests (no token) have none.
 // Kept in canonical order, which is also the order stored in the database and in tokens.
-const ROLES = ['client', 'venue-manager', 'admin'];
+const ROLES = ['client', 'promoter', 'admin'];
 /** Valid, de-duplicated, canonical role list that always includes "client". */
 const normalizeRoles = (roles) => ROLES.filter((r) => r === 'client' || roles.includes(r));
 
@@ -89,27 +89,25 @@ CREATE TABLE IF NOT EXISTS signups (
 CREATE INDEX IF NOT EXISTS signups_ip_time ON signups (ip, created_at);
 CREATE INDEX IF NOT EXISTS signups_time ON signups (created_at);
 
--- Roles migration. Roles are client, venue-manager and admin; "promoter" was retired and its holders
--- became venue managers (who now create events). Every account must have "client". Rewrites only rows
--- not already in canonical form (valid roles, no duplicates, order client, venue-manager, admin), so it
--- is a no-op once done. An earlier version of the role check (users_roles_valid) is dropped first.
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_roles_valid') THEN
-    ALTER TABLE users DROP CONSTRAINT users_roles_valid;
-  END IF;
-END $$;
+-- Roles migration. Roles are client, promoter and admin, as in the project diagram (promoters run events
+-- and request places from G5). "venue-manager" was retired and its holders became promoters. Every
+-- account must have "client". Rewrites only rows not already in canonical form (valid roles, no
+-- duplicates, order client, promoter, admin), so it is a no-op once done. Earlier versions of the role
+-- check (users_roles_valid, users_roles_v2) are dropped first, since they would reject "promoter".
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_roles_valid;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_roles_v2;
 UPDATE users SET roles = c.roles, updated_at = now()
 FROM (
   SELECT user_id, ARRAY(
-    SELECT r FROM unnest(ARRAY['client', 'venue-manager', 'admin']) WITH ORDINALITY AS t(r, i)
-    WHERE r = 'client' OR r = ANY(u.roles) OR (r = 'venue-manager' AND 'promoter' = ANY(u.roles))
+    SELECT r FROM unnest(ARRAY['client', 'promoter', 'admin']) WITH ORDINALITY AS t(r, i)
+    WHERE r = 'client' OR r = ANY(u.roles) OR (r = 'promoter' AND 'venue-manager' = ANY(u.roles))
     ORDER BY i
   ) AS roles FROM users u
 ) c
 WHERE users.user_id = c.user_id AND users.roles IS DISTINCT FROM c.roles;
 DO $$ BEGIN
-  ALTER TABLE users ADD CONSTRAINT users_roles_v2
-    CHECK (roles <@ ARRAY['client', 'venue-manager', 'admin'] AND 'client' = ANY(roles));
+  ALTER TABLE users ADD CONSTRAINT users_roles_v3
+    CHECK (roles <@ ARRAY['client', 'promoter', 'admin'] AND 'client' = ANY(roles));
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 CREATE INDEX IF NOT EXISTS users_created ON users (created_at DESC);
