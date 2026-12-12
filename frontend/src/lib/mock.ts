@@ -9,11 +9,12 @@
 import { b64urlEncode, decodeJwt, rolesFromClaims } from './jwt';
 import { JWT_AUDIENCE } from './config';
 
-// v4: roles are client / promoter / admin, as in the project diagram. Promoters request places (G5) for
+// v5: roles are client / promoter / admin, as in the project diagram. Promoters request places (G5) for
 // their events, postpone them and follow their ratings; places have no owner and only admins add them.
-// Older saved demo data is discarded (see getDb).
-const KEY = 'dcn-mock-db-v4';
-const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3'];
+// Theatres have seating sections with their own ticket prices; tickets can be returned for a refund;
+// reviews rate a concluded event and its place. Older saved demo data is discarded (see getDb).
+const KEY = 'dcn-mock-db-v5';
+const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4'];
 const ISSUER = 'https://demo.gateway.local';
 /** Same list, order and rules as users-service/src/lib.js. */
 const ROLES = ['client', 'promoter', 'admin'];
@@ -74,11 +75,41 @@ const localDay = (iso: string) => {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-/** Average rating (one decimal) and number of reviews. */
-const ratingOf = (reviews: Record<string, unknown>[]) => ({
-  rating: reviews.length ? Math.round((reviews.reduce((s, r) => s + Number(r.rating), 0) / reviews.length) * 10) / 10 : null,
-  review_count: reviews.length,
-});
+/** Average rating (one decimal) and number of reviews. Events use "rating", places "place_rating". */
+const ratingOf = (reviews: Record<string, unknown>[], key: 'rating' | 'place_rating' = 'rating') => {
+  const rated = reviews.filter((r) => typeof r[key] === 'number');
+  return {
+    rating: rated.length ? Math.round((rated.reduce((s, r) => s + Number(r[key]), 0) / rated.length) * 10) / 10 : null,
+    review_count: rated.length,
+  };
+};
+const GENERAL = 'General admission';
+type Section = { name: string; seats: number };
+type TicketPrice = { section: string; price: number; seats: number; left: number };
+/**
+ * An event's ticket prices: one per seating section of its place (theatres have several), or a single
+ * "General admission" price for the participants. "left" is how many tickets each still has.
+ */
+const ticketPrices = (venue: Record<string, unknown> | undefined, prices: Record<string, number>, participants: number, sold = 0): TicketPrice[] => {
+  const sections = Array.isArray(venue?.sections) && venue.sections.length > 1 ? (venue.sections as Section[]) : [{ name: GENERAL, seats: participants }];
+  const total = sections.reduce((n, x) => n + x.seats, 0);
+  return sections.map((x) => ({
+    section: x.name, price: prices[x.name] ?? prices[GENERAL] ?? 0, seats: x.seats,
+    left: Math.max(0, x.seats - Math.round((sold * x.seats) / total)),
+  }));
+};
+/** Keeps price_from, capacity, tickets_left and the sold-out status in step with the event's ticket_prices. */
+const syncTickets = (e: Record<string, unknown>) => {
+  const tp = e.ticket_prices as TicketPrice[];
+  e.price_from = Math.min(...tp.map((p) => p.price));
+  e.capacity = tp.reduce((n, p) => n + p.seats, 0);
+  e.tickets_left = tp.reduce((n, p) => n + p.left, 0);
+  if (e.tickets_left === 0 && e.status === 'on_sale') e.status = 'sold_out';
+  else if (Number(e.tickets_left) > 0 && e.status === 'sold_out') e.status = 'on_sale';
+};
+/** Has the event taken place? (ended, or its start time has passed; a cancelled event never takes place) */
+const concluded = (e: Record<string, unknown>) =>
+  e.status === 'ended' || (e.status !== 'cancelled' && new Date(String(e.starts_at)).getTime() < Date.now());
 const daysFromNow = (d: number, hour = 20) => {
   const t = new Date();
   t.setDate(t.getDate() + d);
@@ -98,24 +129,33 @@ async function seed(): Promise<Db> {
     mk('Vic Visitor', 'vic@demo.dev', 'demo-visitor-1', ['client'], 12),
   ]);
   // Places (G5): kind of space, rooms, seats and daily cost. They have no owner; admins add them.
-  const place = (name: string, city: string, kind: string, rooms: number, capacity: number, cost: number, status = 'active'): Row => ({
+  // Theatres list their seating sections, each sold at its own ticket price.
+  const place = (name: string, city: string, kind: string, rooms: number, capacity: number, cost: number, status = 'active', sections?: [string, number][]): Row => ({
     venue_id: uuid(), name, city, kind, rooms, capacity, cost_per_day: cost, currency: 'EUR', status,
+    ...(sections && { sections: sections.map(([n, seats]) => ({ name: n, seats })) }),
   });
   const venues: Row[] = [
-    place('Coliseu do Porto', 'Porto', 'theatre', 1, 3000, 4200),
+    place('Coliseu do Porto', 'Porto', 'theatre', 1, 3000, 4200, 'active', [['Plateia', 1800], ['Balcão', 1200]]),
     place('Casa da Música', 'Porto', 'concert hall', 3, 1238, 3100),
     place('MEO Arena', 'Lisboa', 'arena', 1, 20000, 18000),
-    place('Teatro Rivoli', 'Porto', 'theatre', 2, 880, 1500, 'maintenance'),
+    place('Teatro Rivoli', 'Porto', 'theatre', 2, 880, 1500, 'maintenance', [['Plateia', 600], ['Balcão', 280]]),
     place('Alfândega do Porto', 'Porto', 'conference centre', 12, 2500, 5200),
     place('Jardins do Palácio de Cristal', 'Porto', 'open space', 1, 8000, 2600),
     place('Centro de Congressos de Lisboa', 'Lisboa', 'conference centre', 18, 6000, 7400),
   ];
-  const ev = (title: string, category: string, v: number, days: number, price: number, cap: number, left: number, description: string): Row => ({
-    event_id: uuid(), title, category, description,
-    starts_at: daysFromNow(days), venue: { venue_id: venues[v].venue_id, name: venues[v].name, city: venues[v].city },
-    participants: cap, price_from: price, currency: 'EUR', capacity: cap, tickets_left: left,
-    status: days < 0 ? 'ended' : left === 0 ? 'sold_out' : 'on_sale', promoter_id: promoter.user_id,
-  });
+  // In a theatre the first section costs 1.5 times the base price and the others the base price.
+  const ev = (title: string, category: string, v: number, days: number, price: number, cap: number, left: number, description: string): Row => {
+    const sections = venues[v].sections as Section[] | undefined;
+    const prices = sections ? Object.fromEntries(sections.map((x, i) => [x.name, i === 0 ? Math.round(price * 1.5) : price])) : { [GENERAL]: price };
+    const e: Row = {
+      event_id: uuid(), title, category, description,
+      starts_at: daysFromNow(days), venue: { venue_id: venues[v].venue_id, name: venues[v].name, city: venues[v].city },
+      participants: cap, currency: 'EUR', ticket_prices: ticketPrices(venues[v], prices, cap, cap - left),
+      status: days < 0 ? 'ended' : 'on_sale', promoter_id: promoter.user_id,
+    };
+    syncTickets(e);
+    return e;
+  };
   const events = [
     ev('Northern Lights Orchestra', 'Classical', 1, 6, 28, 1238, 412, 'An evening of Nordic symphonic works, from Sibelius to Grieg, performed by a 70-piece orchestra.'),
     ev('Midnight Circuit', 'Electronic', 2, 12, 45, 20000, 6400, 'Four DJs, one stage and a light show built for the arena. Doors open at 21:00.'),
@@ -132,18 +172,50 @@ async function seed(): Promise<Db> {
   ];
   // G1 reviews rate an event; G1 also stores the event's place (it learns it from the "event ended"
   // message), so places get ratings and reviews too.
-  const review = (e: Row, author: MockUser, rating: number, comment: string, daysAgo: number): Row => ({
+  // A review rates the concluded event and, separately, its place.
+  const review = (e: Row, author: MockUser, rating: number, placeRating: number, comment: string, daysAgo: number): Row => ({
     review_id: uuid(), event_id: e.event_id, event_title: e.title, venue_id: (e.venue as Row).venue_id, venue_name: (e.venue as Row).name,
-    author_id: author.user_id, author_name: `${author.name.split(' ')[0]} ${author.name.split(' ')[1][0]}.`, rating, comment, created_at: daysFromNow(-daysAgo, 12),
+    author_id: author.user_id, author_name: `${author.name.split(' ')[0]} ${author.name.split(' ')[1][0]}.`,
+    rating, place_rating: placeRating, comment, created_at: daysFromNow(-daysAgo, 12),
   });
   const [fado, strings, techDay] = events.slice(-3);
   const reviews: Row[] = [
-    review(fado, client, 5, 'Goosebumps from start to finish.', 29),
-    review(fado, visitor, 4, 'Great voices; the upper balcony gets warm.', 28),
-    review(strings, visitor, 4, 'Beautiful acoustics, slightly long intermission.', 11),
-    review(strings, client, 3, 'Lovely playing, but the queue for the cloakroom was long.', 11),
-    review(techDay, client, 4, 'Well organised; the smaller rooms filled up fast.', 44),
+    review(fado, client, 5, 4, 'Goosebumps from start to finish.', 29),
+    review(fado, visitor, 4, 3, 'Great voices; the upper balcony gets warm.', 28),
+    review(strings, visitor, 4, 5, 'Beautiful acoustics, slightly long intermission.', 11),
+    review(techDay, client, 4, 4, 'Well organised; the smaller rooms filled up fast.', 44),
+    review(techDay, visitor, 3, 3, 'Good talks, but too few seats in the workshop rooms.', 44),
   ];
+  // The client's tickets: two paid ones for an upcoming theatre show (to try returning one) and one for a
+  // concluded concert they have not reviewed yet (to try reviewing).
+  const reservations: Row[] = [];
+  const tickets: Row[] = [];
+  const invoices: Row[] = [];
+  const payments: Row[] = [];
+  const buy = (e: Row, section: string, qty: number, daysAgo: number) => {
+    const tp = (e.ticket_prices as TicketPrice[]).find((p) => p.section === section)!;
+    tp.left -= qty;
+    syncTickets(e);
+    const r: Row = {
+      reservation_id: uuid(), event_id: e.event_id, event_title: e.title, starts_at: e.starts_at, section, quantity: qty,
+      total: qty * tp.price, currency: 'EUR', status: 'confirmed', created_at: daysFromNow(-daysAgo, 10), user_id: client.user_id,
+    };
+    reservations.push(r);
+    for (let i = 0; i < qty; i++) {
+      tickets.push({
+        ticket_id: uuid(), reservation_id: r.reservation_id, event_id: e.event_id, event_title: e.title, starts_at: e.starts_at,
+        section, price: tp.price, currency: 'EUR', seat: `${section.slice(0, 2).toUpperCase()}-${110 + i}`, status: 'valid', user_id: client.user_id,
+      });
+    }
+    const inv: Row = {
+      invoice_id: uuid(), reservation_id: r.reservation_id, description: `${qty} × ${e.title} (${section})`, amount: r.total,
+      currency: 'EUR', status: 'paid', issued_at: r.created_at, user_id: client.user_id,
+    };
+    invoices.push(inv);
+    payments.push({ payment_id: uuid(), invoice_id: inv.invoice_id, amount: r.total, currency: 'EUR', method: 'card', status: 'succeeded', paid_at: r.created_at, user_id: client.user_id });
+  };
+  buy(events[6], 'Balcão', 2, 5);
+  buy(strings, GENERAL, 1, 20);
   // G3 Billing: what promoters owe for the rooms they booked.
   const charge = (e: Row, status: string, dueDays: number): Row => {
     const v = venues.find((x) => x.venue_id === (e.venue as Row).venue_id)!;
@@ -167,7 +239,7 @@ async function seed(): Promise<Db> {
   ];
   return {
     users: [client, promoter, admin, visitor], events, venues, reviews, venueCharges,
-    reservations: [], tickets: [], invoices: [], payments: [], audit,
+    reservations, tickets, invoices, payments, audit,
   };
 }
 
@@ -504,13 +576,18 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
       if (!placeFree(venue.venue_id, localDay(b.starts_at))) return problem(409, 'Conflict', 'this place is already booked that day');
       const participants = Number(b.participants) || Number(venue.capacity);
       if (participants > Number(venue.capacity)) return problem(409, 'Conflict', `this place holds ${venue.capacity} people`);
+      // Ticket prices: one per seating section of the place ({ section, price }), or price_from for all.
+      const prices: Record<string, number> = {};
+      if (Array.isArray(b.ticket_prices)) for (const p of b.ticket_prices as Row[]) prices[String(p.section)] = Math.max(0, Number(p.price) || 0);
+      if (b.price_from !== undefined) prices[GENERAL] = Math.max(0, Number(b.price_from) || 0);
       const e: Row = {
         event_id: uuid(), title: b.title, category: b.category || 'Other', description: b.description || '',
         starts_at: new Date(b.starts_at).toISOString(),
         venue: { venue_id: venue.venue_id, name: venue.name, city: venue.city },
-        participants, price_from: Number(b.price_from) || 0, currency: 'EUR', capacity: participants, tickets_left: participants,
+        participants, currency: 'EUR', ticket_prices: ticketPrices(venue, prices, participants),
         status: 'on_sale', promoter_id: caller.id, room_request_id: b.room_request_id ?? null,
       };
+      syncTickets(e);
       db.events.push(e);
       // G3 Billing would add this when it hears about the booking; the demo does it here.
       db.venueCharges.push({
@@ -567,7 +644,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
       const city = b.city.trim();
       const places = db.venues
         .filter((v) => v.status === 'active' && String(v.city).toLowerCase() === city.toLowerCase() && Number(v.capacity) >= participants)
-        .map((v): Row & { available_dates: string[] } => ({ ...v, ...ratingOf(db.reviews.filter((r) => r.venue_id === v.venue_id)), available_dates: days.filter((d) => d > today && placeFree(v.venue_id, d)) }))
+        .map((v): Row & { available_dates: string[] } => ({ ...v, ...ratingOf(db.reviews.filter((r) => r.venue_id === v.venue_id), 'place_rating'), available_dates: days.filter((d) => d > today && placeFree(v.venue_id, d)) }))
         .filter((v) => v.available_dates.length > 0)
         .sort((a, b2) => Number(a.cost_per_day) - Number(b2.cost_per_day));
       return json(201, { request_id: uuid(), participants, city, date_from: from, date_to: to, places });
@@ -583,34 +660,73 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
   // ---- Ticketing (G3) ----
   if (path === '/reservations' && method === 'GET') return json(200, db.reservations.filter((r) => r.user_id === caller.id));
   if (path === '/reservations' && method === 'POST') {
+    // Body: { event_id, quantity, section }. "section" picks one of the event's ticket_prices (theatres
+    // have several); it can be left out when there is only one.
     const b = body as Row;
     const e = db.events.find((x) => x.event_id === b.event_id);
     if (!e) return problem(404, 'Not Found', 'event not found');
     const qty = Math.max(1, Math.min(10, Number(b.quantity) || 1));
     if (e.status === 'cancelled') return problem(409, 'Conflict', 'event was cancelled');
-    if (Number(e.tickets_left) < qty) return problem(409, 'Conflict', 'not enough tickets left');
-    e.tickets_left = Number(e.tickets_left) - qty;
-    if (e.tickets_left === 0) e.status = 'sold_out';
-    const total = qty * Number(e.price_from);
+    if (concluded(e)) return problem(409, 'Conflict', 'the event has already taken place');
+    const tps = e.ticket_prices as TicketPrice[];
+    const tp = b.section === undefined && tps.length === 1 ? tps[0] : tps.find((p) => p.section === b.section);
+    if (!tp) return problem(400, 'Bad Request', `section must be one of: ${tps.map((p) => p.section).join(', ')}`);
+    if (tp.left < qty) return problem(409, 'Conflict', `only ${tp.left} ticket(s) left in ${tp.section}`);
+    tp.left -= qty;
+    syncTickets(e);
+    const total = qty * tp.price;
     const r: Row = {
-      reservation_id: uuid(), event_id: e.event_id, event_title: e.title, starts_at: e.starts_at,
+      reservation_id: uuid(), event_id: e.event_id, event_title: e.title, starts_at: e.starts_at, section: tp.section,
       quantity: qty, total, currency: 'EUR', status: 'confirmed', created_at: new Date().toISOString(), user_id: caller.id,
     };
     db.reservations.push(r);
     for (let i = 0; i < qty; i++) {
       db.tickets.push({
-        ticket_id: uuid(), reservation_id: r.reservation_id, event_title: e.title, starts_at: e.starts_at,
-        seat: `GA-${Math.floor(Math.random() * 900 + 100)}`, status: 'valid', user_id: caller.id,
+        ticket_id: uuid(), reservation_id: r.reservation_id, event_id: e.event_id, event_title: e.title, starts_at: e.starts_at,
+        section: tp.section, price: tp.price, currency: 'EUR', seat: `${tp.section.slice(0, 2).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
+        status: 'valid', user_id: caller.id,
       });
     }
     db.invoices.push({
-      invoice_id: uuid(), reservation_id: r.reservation_id, description: `${qty} × ${e.title}`,
+      invoice_id: uuid(), reservation_id: r.reservation_id, description: `${qty} × ${e.title} (${tp.section})`,
       amount: total, currency: 'EUR', status: 'due', issued_at: new Date().toISOString(), user_id: caller.id,
     });
     save(db);
     return json(201, r);
   }
   if (path === '/tickets' && method === 'GET') return json(200, db.tickets.filter((t) => t.user_id === caller.id));
+  // Return a ticket: POST /tickets/{id}/return. Allowed until the event starts (or any time if it was
+  // cancelled). The seat goes back on sale and the price is refunded: G3 Billing refunds the payment, or
+  // lowers the invoice if it was not paid yet.
+  if (seg[0] === 'tickets' && seg.length === 3 && seg[2] === 'return' && method === 'POST') {
+    const t = db.tickets.find((x) => x.ticket_id === seg[1] && x.user_id === caller.id);
+    if (!t) return problem(404, 'Not Found', 'ticket not found');
+    if (t.status !== 'valid') return problem(409, 'Conflict', `the ticket is already ${t.status}`);
+    const e = db.events.find((x) => x.event_id === t.event_id);
+    if (e && e.status !== 'cancelled' && concluded(e)) return problem(409, 'Conflict', 'the event has already taken place');
+    t.status = 'returned';
+    t.returned_at = new Date().toISOString();
+    if (e && e.status !== 'cancelled') {
+      const tp = (e.ticket_prices as TicketPrice[]).find((p) => p.section === t.section);
+      if (tp) tp.left += 1;
+      syncTickets(e);
+    }
+    const amount = Number(t.price) || 0;
+    const inv = db.invoices.find((i) => i.reservation_id === t.reservation_id);
+    let refund: Row;
+    if (inv && inv.status === 'paid') {
+      refund = { payment_id: uuid(), invoice_id: inv.invoice_id, amount: -amount, currency: 'EUR', method: 'card', status: 'refunded', paid_at: t.returned_at, user_id: caller.id, description: `Refund — ${t.event_title} (${t.section})` };
+      db.payments.push(refund);
+    } else {
+      if (inv) {
+        inv.amount = Math.max(0, Number(inv.amount) - amount);
+        if (inv.amount === 0) inv.status = 'void';
+      }
+      refund = { invoice_id: inv?.invoice_id ?? null, amount, currency: 'EUR', status: 'invoice_reduced' };
+    }
+    save(db);
+    return json(200, { ticket: t, refund });
+  }
   if (seg[0] === 'ticketing') return problem(404, 'Not Found', 'no such route');
 
   // ---- Billing (G3) ----
@@ -641,17 +757,22 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     return json(200, db.reviews.filter((r) => (!ev || r.event_id === ev) && (!venue || r.venue_id === venue)));
   }
   if (path === '/reviews' && method === 'POST') {
+    // Body: { event_id, rating, place_rating, comment }. Only for a concluded event, one per person.
     const b = body as Row;
     const e = db.events.find((x) => x.event_id === b.event_id);
     if (!e) return problem(404, 'Not Found', 'event not found');
+    if (!concluded(e)) return problem(409, 'Conflict', 'you can review an event once it has taken place');
     const rating = Number(b.rating);
     if (!(rating >= 1 && rating <= 5)) return problem(400, 'Bad Request', 'rating must be 1-5');
-    const me = db.users.find((x) => x.user_id === caller.id);
     const place = e.venue as Row | null;
+    const placeRating = Number(b.place_rating);
+    if (place && !(placeRating >= 1 && placeRating <= 5)) return problem(400, 'Bad Request', 'place_rating must be 1-5');
+    if (db.reviews.some((r) => r.event_id === e.event_id && r.author_id === caller.id)) return problem(409, 'Conflict', 'you have already reviewed this event');
+    const me = db.users.find((x) => x.user_id === caller.id);
     const r: Row = {
       review_id: uuid(), event_id: e.event_id, event_title: e.title, venue_id: place?.venue_id ?? null, venue_name: place?.name ?? null,
       author_id: caller.id, author_name: me ? `${me.name.split(' ')[0]} ${me.name.split(' ')[1]?.[0] ?? ''}.`.trim() : 'Anonymous',
-      rating, comment: String(b.comment ?? '').slice(0, 1000), created_at: new Date().toISOString(),
+      rating, place_rating: place ? placeRating : null, comment: String(b.comment ?? '').slice(0, 1000), created_at: new Date().toISOString(),
     };
     db.reviews.unshift(r);
     save(db);
@@ -665,7 +786,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     const city = (u.searchParams.get('city') ?? '').trim().toLowerCase();
     return json(200, db.venues
       .filter((v) => !city || String(v.city).toLowerCase() === city)
-      .map((v) => ({ ...v, ...ratingOf(db.reviews.filter((r) => r.venue_id === v.venue_id)) })));
+      .map((v) => ({ ...v, ...ratingOf(db.reviews.filter((r) => r.venue_id === v.venue_id), 'place_rating') })));
   }
   if (path === '/venues' && method === 'POST') {
     if (!currentAdmin()) return problem(403, 'Forbidden', 'admin role required');
@@ -673,10 +794,15 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     if (!isStr(b.name, 200)) return problem(400, 'Bad Request', 'name is required');
     if (!isStr(b.city, 100)) return problem(400, 'Bad Request', 'city is required');
     const capacity = Number(b.capacity);
-    if (!Number.isInteger(capacity) || capacity < 1) return problem(400, 'Bad Request', 'capacity must be a whole number above 0');
+    if (!Array.isArray(b.sections) && (!Number.isInteger(capacity) || capacity < 1)) return problem(400, 'Bad Request', 'capacity must be a whole number above 0');
+    // Optional seating sections, each with its own ticket price later: [{ name, seats }].
+    const sections = Array.isArray(b.sections)
+      ? (b.sections as Row[]).filter((x) => isStr(x.name, 50) && Number(x.seats) > 0).map((x) => ({ name: String(x.name).trim(), seats: Math.floor(Number(x.seats)) }))
+      : [];
     const v: Row = {
       venue_id: uuid(), name: b.name.trim(), city: b.city.trim(), kind: isStr(b.kind, 50) ? b.kind : 'other', rooms: Math.max(1, Number(b.rooms) || 1),
-      capacity, cost_per_day: Math.max(0, Number(b.cost_per_day) || 0), currency: 'EUR', status: 'active',
+      capacity: sections.length ? sections.reduce((n, x) => n + x.seats, 0) : capacity, cost_per_day: Math.max(0, Number(b.cost_per_day) || 0), currency: 'EUR', status: 'active',
+      ...(sections.length && { sections }),
     };
     db.venues.push(v);
     save(db);
