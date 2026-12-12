@@ -82,10 +82,10 @@ People who are not signed in are **guests**. Every account has **client**; an ad
 | | Guest | Client | Promoter | Admin |
 |---|---|---|---|---|
 | Browse events, sign up, sign in | ✓ | ✓ | ✓ | ✓ |
-| Own profile, tickets, billing, reviews | | ✓ | ✓ | ✓ |
+| Own profile, buy and return tickets, billing, review events you attended | | ✓ | ✓ | ✓ |
 | Event studio: request places, publish, postpone and cancel own events, see their ratings and reviews | | | ✓ | |
 | Venues: browse places with their ratings, and their reviews on request | | | ✓ | ✓ |
-| Venues: add places | | | | ✓ |
+| Venues: add places, with seating sections for theatres | | | | ✓ |
 | Venue charges: what you owe for the rooms you booked (admins see all) | | | ✓ | ✓ |
 | Users: search accounts, grant promoter/admin, suspend | | | | ✓ |
 | Activity log, system status, API console | | | | ✓ |
@@ -97,7 +97,7 @@ These follow the requirements ("as a promoter…") and the project diagram. The 
 | Promoter can… | Request | Owner |
 |---|---|---|
 | Request a set of places for an event | `POST /me/room-requests` `{ participants, city, date_from, date_to }` → `{ request_id, places: [{ venue_id, name, city, kind, rooms, capacity, cost_per_day, rating, review_count, available_dates }] }`. G2 forwards it to G5 (the diagram's `Room_request`). | G2 → G5 |
-| Publish the event on one of those places | `POST /events` `{ title, category, description, venue_id, starts_at, participants, price_from, room_request_id }`. 409 if the place is taken that day. | G2 |
+| Publish the event on one of those places | `POST /events` `{ title, category, description, venue_id, starts_at, participants, room_request_id }`, plus `price_from`, or `ticket_prices: [{ section, price }]` for a place with seating sections. 409 if the place is taken that day. | G2 |
 | See places' ratings, and their reviews if asked | `GET /venues` (each place with `rating` and `review_count`), `GET /reviews?venue_id=` | G5, G1 |
 | See ratings and reviews of their own events | `GET /me/events` (each event with `rating` and `review_count`), `GET /reviews?event_id=` | G2, G1 |
 | Postpone an event | `PATCH /events/{id}` `{ starts_at }`: same place, a later date. Status becomes `postponed`. 409 if the place is taken. | G2 → G5 |
@@ -105,7 +105,19 @@ These follow the requirements ("as a promoter…") and the project diagram. The 
 | See what they owe for rooms | `GET /venue-charges`: promoters get only their own | G3 Billing |
 
 - **Places have no owner.** Neither the requirements nor the diagram gives places an owner or manager, so promoters do not add them. Only admins do: `POST /venues` `{ name, city, kind, rooms, capacity, cost_per_day }`, and G5 must check for `admin` in the token. G5 can also load its catalogue at start-up.
-- **Place ratings come from event reviews.** G1 stores the event's place with each review (it learns the place from the "event ended" message), so `GET /reviews?venue_id=` works. G5 can work out `rating` by reading G1's `reviews` exchange, and G2 can do the same for its events.
+- **Place ratings come from reviews.** G1 stores the event's place with each review (it learns the place from the "event ended" message), so `GET /reviews?venue_id=` works. G5 can work out a place's `rating` from the reviews' `place_rating` by reading G1's `reviews` exchange, and G2 can do the same for its events from `rating`.
+
+### What clients do, and what the frontend expects
+
+These follow the "as a user…" requirements and the description of places. They are proposals too, and the demo backend implements them.
+
+| Client can… | Request | Owner |
+|---|---|---|
+| Buy a ticket, choosing a section where the place has several prices | `POST /reservations` `{ event_id, quantity, section }`, then pay the invoice with `POST /payments` `{ invoice_id }`. Events list their prices in `ticket_prices: [{ section, price, seats, left }]`. | G3 |
+| Return a ticket and be reimbursed | `POST /tickets/{id}/return` → `{ ticket, refund }`. Allowed until the event starts (any time if it was cancelled). The seat goes back on sale. A paid ticket is refunded (a payment with `status: refunded` and a negative `amount`). An unpaid one lowers its invoice instead. | G3 Ticketing, G3 Billing |
+| Review a concluded event and its place | `POST /reviews` `{ event_id, rating, place_rating, comment }`: both ratings 1–5. 409 if the event hasn't taken place yet, or if you already reviewed it. The frontend offers it from My tickets, on past events. | G1 |
+
+- **Places with several ticket prices.** A theatre lists its seating sections, `sections: [{ name, seats }]` (G5). The promoter sets a price for each one when publishing, `ticket_prices: [{ section, price }]` (G2). Places without sections have one price, sent as `price_from`.
 
 - The rules are enforced by the services, not by the frontend: the Users service checks them for `/admin/*` and role changes, and other groups' services must verify the token and check its `roles` claim for theirs (the Gateway sends them no `X-User-*` headers). The frontend only hides what you cannot use.
 - Admin actions check the admin's **current** account in the database, so removing or suspending an admin takes effect at once. Everywhere else, a new role or a removed one applies at the person's next sign-in (tokens last 1 hour).
