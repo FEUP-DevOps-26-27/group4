@@ -9,7 +9,7 @@ const handleHttp = serverless(app);
  * the lambda:InvokeFunction IAM permission on this function: it is not reachable over HTTP.
  * Used by scripts/make-admin.sh. Payload:
  *   { "task": "grantRole", "email": "me@mail.com", "add": ["admin"] }          add roles
- *   { "task": "grantRole", "email": "me@mail.com", "remove": ["venue-manager"] } remove roles
+ *   { "task": "grantRole", "email": "me@mail.com", "remove": ["promoter"] }    remove roles
  *   { "task": "grantRole", "email": "me@mail.com", "roles": ["admin"] }        set exactly (client is kept)
  *   add "enable": true to also reactivate a suspended account.
  */

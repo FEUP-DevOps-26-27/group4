@@ -20,9 +20,9 @@ const ACTIONS: Action[] = [
   { to: '/tickets', title: 'My tickets', text: 'Your tickets and reservations.', icon: Ticket },
   { to: '/billing', title: 'Billing', text: 'Pay invoices and see receipts.', icon: CreditCard },
   { to: '/reviews', title: 'Reviews', text: 'See what attendees think.', icon: Star },
-  { to: '/studio', title: 'Event studio', text: 'Publish and manage your events.', icon: CalendarPlus, roles: ['venue-manager'] },
-  { to: '/venues', title: 'Venues', text: 'Manage venues and their charges.', icon: Building2, roles: ['venue-manager', 'admin'] },
-  { to: '/admin/users', title: 'Users', text: 'Find accounts, grant venue manager or admin, suspend.', icon: UserCog, roles: ['admin'] },
+  { to: '/studio', title: 'Event studio', text: 'Publish and manage your events.', icon: CalendarPlus, roles: ['promoter'] },
+  { to: '/venues', title: 'Venues', text: 'Places for events, with their ratings and reviews.', icon: Building2, roles: ['promoter', 'admin'] },
+  { to: '/admin/users', title: 'Users', text: 'Find accounts, grant promoter or admin, suspend.', icon: UserCog, roles: ['admin'] },
   { to: '/admin/activity', title: 'Activity log', text: 'Sign-ins, failed attempts and admin actions.', icon: ScrollText, roles: ['admin'] },
 ];
 

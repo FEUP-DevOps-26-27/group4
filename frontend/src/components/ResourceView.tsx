@@ -36,7 +36,7 @@ function pickColumns(rows: Row[]): string[] {
     if (k === 'status' || k === 'state') return 3;
     if (k === 'rating') return 1;
     if (isIsoDate(sample)) return 2;
-    if (/amount|total|price|quantity|seat|city|capacity|method/i.test(k)) return 4;
+    if (/amount|total|price|cost|quantity|seat|city|capacity|method/i.test(k)) return 4;
     if (ID_KEY.test(k)) return 9;
     return 5;
   };
@@ -44,7 +44,7 @@ function pickColumns(rows: Row[]): string[] {
   // Prefer one title column, then the most informative non-id columns; fall back to an id.
   const titles = sorted.filter((k) => TITLE_KEYS.includes(k)).slice(0, 1);
   const rest = sorted.filter((k) => !TITLE_KEYS.includes(k) && !ID_KEY.test(k) && k !== 'currency' && !/^(user|author|manager|promoter)_id$/.test(k));
-  const cols = [...titles, ...rest].slice(0, 5);
+  const cols = [...titles, ...rest].slice(0, 6);
   if (cols.length < 2) cols.push(...sorted.filter((k) => ID_KEY.test(k)).slice(0, 2 - cols.length));
   return cols;
 }

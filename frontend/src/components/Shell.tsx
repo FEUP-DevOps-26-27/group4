@@ -33,10 +33,10 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     ],
   },
   {
-    title: 'Venue manager',
+    title: 'Promoter',
     items: [
-      { to: '/studio', label: 'Event studio', icon: Megaphone, roles: ['venue-manager'] },
-      { to: '/venues', label: 'Venues', icon: Building2, roles: ['venue-manager', 'admin'] },
+      { to: '/studio', label: 'Event studio', icon: Megaphone, roles: ['promoter'] },
+      { to: '/venues', label: 'Venues', icon: Building2, roles: ['promoter', 'admin'] },
     ],
   },
   {

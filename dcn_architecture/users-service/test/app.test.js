@@ -159,7 +159,7 @@ describe('POST /users/login', () => {
   const good = { email: 'ada@example.com', password: 'secret-pass' };
 
   test('200 with a valid RS256 token that carries the roles', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [dbUser({ roles: ['client', 'venue-manager'] })] });
+    mockQuery.mockResolvedValueOnce({ rows: [dbUser({ roles: ['client', 'promoter'] })] });
     const res = await login(good);
     expect(res.status).toBe(200);
     expect(res.body.token_type).toBe('Bearer');
@@ -167,7 +167,7 @@ describe('POST /users/login', () => {
       algorithms: ['RS256'], issuer: 'https://api.test', audience: 'dcn-event-platform',
     });
     expect(token.sub).toBe(ID);
-    expect(token.roles).toBe('client,venue-manager');
+    expect(token.roles).toBe('client,promoter');
     expect(token.exp - token.iat).toBe(3600); // valid for one hour
     expect(lib.auditBestEffort.mock.calls[0][1]).toMatchObject({ action: 'auth.login', actor: { user_id: ID } });
   });
@@ -376,7 +376,7 @@ describe('admin access', () => {
   });
 
   test('403 when the token has no admin role, without touching the database', async () => {
-    expect((await stats(asUser(ID, ['client', 'venue-manager']))).status).toBe(403);
+    expect((await stats(asUser(ID, ['client', 'promoter']))).status).toBe(403);
     expect(mockQuery).not.toHaveBeenCalled();
   });
 
@@ -410,7 +410,7 @@ describe('PATCH /users/{userId}/roles (admin only)', () => {
   const setRoles = (id, roles, headers = ADMIN) => request(api).patch(`/users/${id}/roles`).set(headers).send({ roles });
 
   test('401 without identity', async () => {
-    expect((await setRoles(ID, ['venue-manager'], {})).status).toBe(401);
+    expect((await setRoles(ID, ['promoter'], {})).status).toBe(401);
   });
 
   test('403 for a client', async () => {
@@ -423,9 +423,9 @@ describe('PATCH /users/{userId}/roles (admin only)', () => {
     expect((await setRoles(ID, ['root'])).status).toBe(400);
   });
 
-  test('400 for the retired promoter role', async () => {
+  test('400 for the retired venue-manager role', async () => {
     callerIsAdmin();
-    expect((await setRoles(ID, ['client', 'promoter'])).status).toBe(400);
+    expect((await setRoles(ID, ['client', 'venue-manager'])).status).toBe(400);
   });
 
   test('400 when roles is not a list', async () => {
@@ -435,7 +435,7 @@ describe('PATCH /users/{userId}/roles (admin only)', () => {
 
   test('404 when the id is not a UUID', async () => {
     callerIsAdmin();
-    expect((await setRoles('not-a-uuid', ['venue-manager'])).status).toBe(404);
+    expect((await setRoles('not-a-uuid', ['promoter'])).status).toBe(404);
   });
 
   test('409 when an admin tries to remove their own admin role', async () => {
@@ -446,28 +446,28 @@ describe('PATCH /users/{userId}/roles (admin only)', () => {
     expect(lib.audit).not.toHaveBeenCalled();
   });
 
-  test('200 grants venue-manager: client kept, duplicates removed, canonical order, recorded', async () => {
+  test('200 grants promoter: client kept, duplicates removed, canonical order, recorded', async () => {
     callerIsAdmin();
     activeAdmins(OTHER_ID);
     mockQuery.mockResolvedValueOnce({ rows: [dbUser()] }); // target, locked
-    mockQuery.mockResolvedValueOnce({ rows: [dbUser({ roles: ['client', 'venue-manager'] })] }); // UPDATE
-    const res = await setRoles(ID, ['venue-manager', 'venue-manager']);
+    mockQuery.mockResolvedValueOnce({ rows: [dbUser({ roles: ['client', 'promoter'] })] }); // UPDATE
+    const res = await setRoles(ID, ['promoter', 'promoter']);
     expect(res.status).toBe(200);
-    expect(res.body.roles).toEqual(['client', 'venue-manager']);
+    expect(res.body.roles).toEqual(['client', 'promoter']);
     expect(lib.transaction).toHaveBeenCalled();
     expect(sqlOf(1)).toMatch(/'admin' = ANY\(roles\).*FOR UPDATE/s); // admins locked first
     expect(sqlOf(2)).toMatch(/WHERE user_id = \$1 FOR UPDATE/);
-    expect(mockQuery.mock.calls[3][1]).toEqual([ID, ['client', 'venue-manager']]);
+    expect(mockQuery.mock.calls[3][1]).toEqual([ID, ['client', 'promoter']]);
     expect(auditEntry()).toMatchObject({
       action: 'admin.roles_changed', actor: { user_id: OTHER_ID }, target: { user_id: ID },
-      details: { before: ['client'], after: ['client', 'venue-manager'] },
+      details: { before: ['client'], after: ['client', 'promoter'] },
     });
   });
 
   test('an empty list leaves only client', async () => {
     callerIsAdmin();
     activeAdmins(OTHER_ID);
-    mockQuery.mockResolvedValueOnce({ rows: [dbUser({ roles: ['client', 'venue-manager'] })] });
+    mockQuery.mockResolvedValueOnce({ rows: [dbUser({ roles: ['client', 'promoter'] })] });
     mockQuery.mockResolvedValueOnce({ rows: [dbUser()] });
     expect((await setRoles(ID, [])).status).toBe(200);
     expect(mockQuery.mock.calls[3][1]).toEqual([ID, ['client']]);
@@ -507,7 +507,7 @@ describe('PATCH /users/{userId}/roles (admin only)', () => {
     callerIsAdmin();
     activeAdmins(OTHER_ID);
     mockQuery.mockResolvedValueOnce({ rows: [] });
-    expect((await setRoles(ID, ['venue-manager'])).status).toBe(404);
+    expect((await setRoles(ID, ['promoter'])).status).toBe(404);
   });
 
   test('403 when the caller stopped being an active admin while the request was running', async () => {
@@ -612,7 +612,7 @@ describe('GET /admin/users', () => {
   });
 
   test.each([
-    ['an unknown role', '?role=promoter'],
+    ['an unknown role', '?role=venue-manager'],
     ['an unknown status', '?status=banned'],
     ['a search text over 200 characters', `?q=${'x'.repeat(201)}`],
   ])('400 for %s', async (_label, query) => {
@@ -623,14 +623,14 @@ describe('GET /admin/users', () => {
   test('200 with filters: search text matched literally, page size capped at 100', async () => {
     callerIsAdmin();
     mockQuery.mockResolvedValueOnce({ rows: [{ ...row(), total: '7' }] });
-    const res = await list('?q=50%25_off&role=venue-manager&status=disabled&limit=1000&offset=5');
+    const res = await list('?q=50%25_off&role=promoter&status=disabled&limit=1000&offset=5');
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ total: 7, limit: 100, offset: 5 });
     expect(res.body.items[0]).toEqual({
       user_id: ID, name: 'Ada', email: 'ada@example.com', roles: ['client'], disabled: false,
       created_at: '2026-12-01T10:00:00.000Z', updated_at: '2026-12-02T10:00:00.000Z',
     });
-    expect(mockQuery.mock.calls[1][1]).toEqual(['%50\\%\\_off%', 'venue-manager', true, 100, 5]);
+    expect(mockQuery.mock.calls[1][1]).toEqual(['%50\\%\\_off%', 'promoter', true, 100, 5]);
   });
 
   test('defaults: no filters, 25 per page from the start', async () => {
@@ -713,13 +713,13 @@ describe('GET /admin/audit', () => {
 describe('GET /admin/stats', () => {
   test('200 with account, role and sign-in counts', async () => {
     callerIsAdmin();
-    mockQuery.mockResolvedValueOnce({ rows: [{ total: 10, disabled: 2, venue_managers: 3, admins: 1, new_24h: 1, new_7d: 4 }] });
+    mockQuery.mockResolvedValueOnce({ rows: [{ total: 10, disabled: 2, promoters: 3, admins: 1, new_24h: 1, new_7d: 4 }] });
     mockQuery.mockResolvedValueOnce({ rows: [{ logins: 5, failed: 2 }] });
     const res = await request(api).get('/admin/stats').set(ADMIN);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       users: { total: 10, active: 8, disabled: 2, new_24h: 1, new_7d: 4 },
-      roles: { client: 10, 'venue-manager': 3, admin: 1 },
+      roles: { client: 10, promoter: 3, admin: 1 },
       sign_ins_24h: { succeeded: 5, failed: 2 },
     });
   });
