@@ -13,10 +13,11 @@ set -a; [ -f .env ] && . ./.env; set +a
 R=${AWS_REGION:-eu-north-1}
 NAME=${BROKER_NAME:-dcn-g4-rabbitmq-3}
 
-ID=$(aws mq list-brokers --region "$R" --query "BrokerSummaries[?BrokerName=='$NAME'].BrokerId" --output text)
+# tr -d '\r': the AWS CLI on Windows ends its output with \r, which breaks the URL and the password.
+ID=$(aws mq list-brokers --region "$R" --query "BrokerSummaries[?BrokerName=='$NAME'].BrokerId" --output text | tr -d '\r')
 [ -n "$ID" ] && [ "$ID" != "None" ] || { echo "No broker named $NAME in $R" >&2; exit 1; }
 
-BROKER_API=$(aws mq describe-broker --region "$R" --broker-id "$ID" --query 'BrokerInstances[0].ConsoleURL' --output text) \
-BROKER_ADMIN_PASSWORD=$(aws ssm get-parameter --region "$R" --name /dcn/g4/mq-password --with-decryption --query Parameter.Value --output text) \
+BROKER_API=$(aws mq describe-broker --region "$R" --broker-id "$ID" --query 'BrokerInstances[0].ConsoleURL' --output text | tr -d '\r') \
+BROKER_ADMIN_PASSWORD=$(aws ssm get-parameter --region "$R" --name /dcn/g4/mq-password --with-decryption --query Parameter.Value --output text | tr -d '\r') \
 PASSWORD_STORE=ssm AWS_REGION="$R" \
   node scripts/broker-setup.mjs "$@"
