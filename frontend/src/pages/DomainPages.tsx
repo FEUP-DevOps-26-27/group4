@@ -551,13 +551,13 @@ function NewEventDrawer({ open, onClose, onCreated }: { open: boolean; onClose: 
 }
 
 // ---------------- Venues (G5) ----------------
-// The places catalogue. Promoters browse it with ratings and, if they ask, reviews. Places have no
-// owner: only admins add them (G5 checks the admin role in the token).
+// The places catalogue. Promoters browse it with ratings and, if they ask, reviews. Venue managers own
+// venues and add them (G5 checks the venue-manager role in the token); admins have no say in Places.
 const PLACE_KINDS = ['theatre', 'concert hall', 'arena', 'conference centre', 'open space', 'rooms', 'other'];
 
 export function VenuesPage() {
   const { hasRole } = useAuth();
-  const isAdmin = hasRole('admin');
+  const canAdd = hasRole('venue-manager');
   const toast = useToast();
   const [creating, setCreating] = useState(false);
   const [reviewing, setReviewing] = useState<{ title: string; query: string } | null>(null);
@@ -592,13 +592,13 @@ export function VenuesPage() {
     }
   }
 
-  const add = isAdmin ? <Button icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>Add place</Button> : undefined;
+  const add = canAdd ? <Button icon={<Plus className="size-4" />} onClick={() => setCreating(true)}>Add place</Button> : undefined;
   return (
     <>
       <PageHeader
         eyebrow="G5 Places"
         title="Venues"
-        description={isAdmin ? 'The places events can use: size, cost and rating. You can add places.' : 'The places events can use, with their size, cost and rating. To book one, start a new event in the Event studio.'}
+        description={canAdd ? 'The places events can use: size, cost and rating. As a venue manager, you can add yours.' : 'The places events can use, with their size, cost and rating. To book one, start a new event in the Event studio.'}
         actions={add}
       />
       <ResourceView
@@ -606,8 +606,8 @@ export function VenuesPage() {
         owner="G5 Places"
         version={version}
         emptyTitle="No places yet"
-        emptyText={isAdmin ? undefined : 'An admin adds the places.'}
-        emptyAction={isAdmin ? <Button size="sm" onClick={() => setCreating(true)}>Add place</Button> : undefined}
+        emptyText={canAdd ? undefined : 'Venue managers add the places.'}
+        emptyAction={canAdd ? <Button size="sm" onClick={() => setCreating(true)}>Add place</Button> : undefined}
         actions={(row) => (
           <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing({ title: `Reviews · ${s(row.name)}`, query: `venue_id=${encodeURIComponent(s(row.venue_id ?? row.id))}` })}>
             {ratingLabel(row)}
@@ -615,7 +615,7 @@ export function VenuesPage() {
         )}
       />
       <ReviewsDrawer target={reviewing} onClose={() => setReviewing(null)} />
-      {isAdmin && (
+      {canAdd && (
         <Drawer
           open={creating}
           onClose={() => setCreating(false)}
