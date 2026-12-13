@@ -450,7 +450,7 @@ app.get('/admin/stats', requireAdmin, wrap(async (_req, res) => {
   const { rows: [u] } = await pool.query(
     `SELECT count(*)::int AS total,
             count(*) FILTER (WHERE disabled)::int AS disabled,
-            count(*) FILTER (WHERE 'venue-manager' = ANY(roles))::int AS venue_managers,
+            count(*) FILTER (WHERE 'promoter' = ANY(roles))::int AS promoters,            
             count(*) FILTER (WHERE 'admin' = ANY(roles) AND NOT disabled)::int AS admins,
             count(*) FILTER (WHERE created_at > now() - interval '1 day')::int AS new_24h,
             count(*) FILTER (WHERE created_at > now() - interval '7 days')::int AS new_7d
@@ -463,7 +463,7 @@ app.get('/admin/stats', requireAdmin, wrap(async (_req, res) => {
   );
   res.json({
     users: { total: u.total, active: u.total - u.disabled, disabled: u.disabled, new_24h: u.new_24h, new_7d: u.new_7d },
-    roles: { client: u.total, 'venue-manager': u.venue_managers, admin: u.admins },
+    roles: { client: u.total, promoter: u.promoters, admin: u.admins },
     sign_ins_24h: { succeeded: a.logins, failed: a.failed },
   });
 }));
