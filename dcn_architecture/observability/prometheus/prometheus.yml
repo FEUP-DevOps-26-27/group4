@@ -17,6 +17,18 @@ scrape_configs:
     static_configs:
       - targets: ['gateway:8080']
 
+  # Stand-in for the Users Function URL (compose service "users-direct"). Like the real Function URL it answers
+  # 404 on /metrics unless the caller sends the service key, so Prometheus sends it. The value is the local
+  # default of SERVICE_KEY in compose.yaml: keep both in sync.
+  - job_name: 'users-direct'
+    scrape_interval: 5s
+    metrics_path: '/metrics'
+    http_headers:
+      X-Service-Key:
+        secrets: ['local-dev-service-key']
+    static_configs:
+      - targets: ['users-direct:3000']
+
   # Previous setup, scraping the deployed API Gateway instead of the compose network:
   # - job_name: 'users-service'
   #   scheme: https
