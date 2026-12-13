@@ -197,7 +197,7 @@ export class DcnStack extends cdk.Stack {
 
     const protectedPrefixes: Array<[string, string[]]> = [
       [g2, ['events', 'promoters', 'me']],
-      [g1, ['reviews']],
+      [g1, ['reviews', 'ratings']],
       [g5, ['venues']],
       [g3Ticketing, ['reservations', 'tickets', 'ticketing']],
       [g3Billing, ['payments', 'invoices', 'venue-charges']],
@@ -207,18 +207,31 @@ export class DcnStack extends cdk.Stack {
     // and read the user and roles from it.
     // The ids end in "-token" so CloudFormation creates new integrations instead of updating the old ones:
     // an update merges header mappings, which kept the old X-User-* overwrites next to the new removals.
+    // Reads that need no token: the catalogue search (GET /events, G2), and reviews and ratings (G1 answers
+    // GET without a token). There the secured route leaves GET out and a public GET route takes it. The
+    // token, if the browser sends one, still reaches the service.
+    const publicReads: Record<string, { root?: boolean; proxy?: boolean }> = {
+      events: { root: true },
+      reviews: { root: true, proxy: true },
+      ratings: { root: true, proxy: true },
+    };
+    const withoutGet = SECURED.filter((m) => m !== GET);
     for (const [base, prefixes] of protectedPrefixes) {
       for (const p of prefixes) {
-        // GET /events is public (catalogue search, below), so the secured root route leaves GET out there.
-        route(p === 'events' ? SECURED.filter((m) => m !== GET) : SECURED, `/${p}`,
+        const open = publicReads[p] ?? {};
+        route(open.root ? withoutGet : SECURED, `/${p}`,
           new integ.HttpUrlIntegration(`${p}-root-token`, `${base}/${p}`, { parameterMapping: strip() }), true);
-        route(SECURED, `/${p}/{proxy+}`,
+        route(open.proxy ? withoutGet : SECURED, `/${p}/{proxy+}`,
           new integ.HttpUrlIntegration(`${p}-proxy-token`, `${base}/${p}/{proxy}`, { parameterMapping: strip() }), true);
+        if (open.root) {
+          route(GET, `/${p}`, new integ.HttpUrlIntegration(`${p}-public`, `${base}/${p}`, { parameterMapping: strip() }), false);
+        }
+        if (open.proxy) {
+          route(GET, `/${p}/{proxy+}`,
+            new integ.HttpUrlIntegration(`${p}-proxy-public`, `${base}/${p}/{proxy}`, { parameterMapping: strip() }), false);
+        }
       }
     }
-    // Public catalogue search (no token needed)
-    route(apigw.HttpMethod.GET, '/events',
-      new integ.HttpUrlIntegration('events-public', `${g2}/events`, { parameterMapping: strip() }), false);
     // /bookings/* and /internal/* are intentionally not routed (API Gateway returns 404).
 
 

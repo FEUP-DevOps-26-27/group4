@@ -14,8 +14,8 @@ import { VENUE_TYPES, addDays, daysBetween, rememberVenue, toAmount } from './ve
 // venue managers own venues; promoters find one with G5's search and G2 books it for the event's days.
 // The promoter sets the event's ticket prices (one or more levels); tickets can be returned for a refund;
 // reviews rate a concluded event and its place. Older saved demo data is discarded (see getDb).
-const KEY = 'dcn-mock-db-v7';
-const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4', 'dcn-mock-db-v5', 'dcn-mock-db-v6'];
+const KEY = 'dcn-mock-db-v8';
+const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4', 'dcn-mock-db-v5', 'dcn-mock-db-v6', 'dcn-mock-db-v7'];
 const ISSUER = 'https://demo.gateway.local';
 /** Same list, order and rules as users-service/src/lib.js. */
 const ROLES = ['client', 'promoter', 'venue-manager', 'admin'];
@@ -78,13 +78,19 @@ const localDay = (iso: string) => {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-/** Average rating (one decimal) and number of reviews. Events use "rating", places "place_rating". */
-const ratingOf = (reviews: Record<string, unknown>[], key: 'rating' | 'place_rating' = 'rating') => {
-  const rated = reviews.filter((r) => typeof r[key] === 'number');
-  return {
-    rating: rated.length ? Math.round((rated.reduce((s, r) => s + Number(r[key]), 0) / rated.length) * 10) / 10 : null,
-    review_count: rated.length,
-  };
+/** G1's aggregate of some reviews: average (one decimal, null when none), count and reviews per star. */
+const aggregate = (reviews: Record<string, unknown>[]) => {
+  const distribution: Record<string, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  for (const r of reviews) distribution[String(r.rating)]++;
+  const average = reviews.length ? Math.round((reviews.reduce((s, r) => s + Number(r.rating), 0) / reviews.length) * 10) / 10 : null;
+  return { average, count: reviews.length, distribution, stampedAt: new Date().toISOString() };
+};
+const eventReviews = (db: { reviews: Record<string, unknown>[] }, eventId: unknown) => db.reviews.filter((r) => r.target === 'EVENT' && r.eventId === eventId);
+const venueReviews = (db: { reviews: Record<string, unknown>[] }, venueId: unknown) => db.reviews.filter((r) => r.target === 'VENUE' && r.venueId === venueId);
+/** An event's rating as G2 keeps it on its events ("rating", "review_count"). */
+const ratingOf = (reviews: Record<string, unknown>[]) => {
+  const { average, count } = aggregate(reviews);
+  return { rating: average, review_count: count };
 };
 const GENERAL = 'General admission';
 type Level = { section: string; price: number; seats: number };
@@ -190,22 +196,24 @@ async function seed(): Promise<Db> {
     ev('Winter Strings', 'Classical', 1, -12, 25, 1238, 0, 'A string quartet plays Haydn and Shostakovich.'),
     ev('Porto Tech Day', 'Conference', 4, -45, 60, 2500, 0, 'Talks and workshops across six rooms.'),
   ];
-  // G1 reviews rate an event; G1 also stores the event's place (it learns it from the "event ended"
-  // message), so places get ratings and reviews too.
-  // A review rates the concluded event and, separately, its place.
-  const review = (e: Row, author: MockUser, rating: number, placeRating: number, comment: string, daysAgo: number): Row => ({
-    review_id: uuid(), event_id: e.event_id, event_title: e.title, venue_id: (e.venue as Row).venue_id, venue_name: (e.venue as Row).name,
-    author_id: author.user_id, author_name: `${author.name.split(' ')[0]} ${author.name.split(' ')[1][0]}.`,
-    rating, place_rating: placeRating, comment, created_at: daysFromNow(-daysAgo, 12),
+  // G1 reviews, as G1 stores them: each rates an ended event (target EVENT) or the venue it took place in
+  // (target VENUE; G1 learns the venue from the "event ended" message).
+  const review = (e: Row, author: MockUser, target: 'EVENT' | 'VENUE', rating: number, content: string | null, daysAgo: number): Row => ({
+    reviewId: uuid(), eventId: e.event_id, target, venueId: target === 'VENUE' ? (e.venue as Row).venue_id : null,
+    userId: author.user_id, rating, content, createdAt: daysFromNow(-daysAgo, 12), updatedAt: null,
   });
   const [fado, strings, techDay] = events.slice(-3);
   const reviews: Row[] = [
-    review(fado, client, 5, 4, 'Goosebumps from start to finish.', 29),
-    review(fado, visitor, 4, 3, 'Great voices; the upper balcony gets warm.', 28),
-    review(strings, visitor, 4, 5, 'Beautiful acoustics, slightly long intermission.', 11),
-    review(techDay, client, 4, 4, 'Well organised; the smaller rooms filled up fast.', 44),
-    review(techDay, visitor, 3, 3, 'Good talks, but too few seats in the workshop rooms.', 44),
-  ];
+    review(fado, client, 'EVENT', 5, 'Goosebumps from start to finish.', 29),
+    review(fado, client, 'VENUE', 4, null, 29),
+    review(fado, visitor, 'EVENT', 4, 'Great voices.', 28),
+    review(fado, visitor, 'VENUE', 3, 'The upper balcony gets warm.', 28),
+    review(strings, visitor, 'EVENT', 4, 'Slightly long intermission, lovely programme.', 11),
+    review(strings, visitor, 'VENUE', 5, 'Beautiful acoustics.', 11),
+    review(techDay, client, 'EVENT', 4, 'Well organised.', 44),
+    review(techDay, client, 'VENUE', 4, 'The smaller rooms filled up fast.', 44),
+    review(techDay, visitor, 'EVENT', 3, 'Good talks, but too few seats in the workshops.', 44),
+  ].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   // The client's tickets: two paid ones for an upcoming theatre show (to try returning one) and one for a
   // concluded concert they have not reviewed yet (to try reviewing).
   const reservations: Row[] = [];
@@ -317,6 +325,12 @@ const typedProblem = (status: number, type: string, title: string, detail?: stri
     headers: { 'content-type': 'application/problem+json', 'x-demo-backend': 'true' },
   });
 const gatewayUnauthorized = () => json(401, { message: 'Unauthorized' });
+/** G1's problem bodies carry a code (VALIDATION_ERROR, NOT_ATTENDEE, ...). */
+const g1Problem = (status: number, code: string, title: string, detail?: string) =>
+  new Response(JSON.stringify({ title, status, code, ...(detail && { detail }) }), {
+    status,
+    headers: { 'content-type': 'application/problem+json', 'x-demo-backend': 'true' },
+  });
 const gatewayNotFound = () => json(404, { message: 'Not Found' });
 const publicUser = (u: MockUser) => ({ user_id: u.user_id, name: u.name, email: u.email, roles: u.roles });
 const adminUser = (u: MockUser) => ({ ...publicUser(u), disabled: u.disabled, created_at: u.created_at, updated_at: u.updated_at });
@@ -329,7 +343,7 @@ const AMOUNT = /^(0|[1-9][0-9]*)\.[0-9]{2}$/;
 const todayDay = () => localDay(new Date().toISOString());
 /** A venue as G5 returns it: with roomCount, and its rating once there is one (G5 reads it from G1). */
 const venueView = (db: Db, v: Row): Row => {
-  const { rating } = ratingOf(db.reviews.filter((r) => r.venue_id === v.id), 'place_rating');
+  const { average: rating } = aggregate(venueReviews(db, v.id));
   return { ...v, roomCount: (v.rooms as unknown[]).length, ...(rating !== null && { rating }) };
 };
 /** The days of the venue's bookings that fall from first to last, leaving one booking out if asked. */
@@ -507,8 +521,11 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     return gatewayNotFound();
   }
 
+  // ---- Reviews and ratings (G1), as in G1's openapi.json ----
+  if (seg[0] === 'reviews' || seg[0] === 'ratings') return g1Reviews(db, req, method, seg, u.searchParams, body);
+
   // ---- Everything below sits behind the JWT authorizer ----
-  const known = ['users', 'admin', 'events', 'promoters', 'me', 'reviews', 'venues', 'reservations', 'tickets', 'ticketing', 'payments', 'invoices', 'venue-charges'];
+  const known = ['users', 'admin', 'events', 'promoters', 'me', 'venues', 'reservations', 'tickets', 'ticketing', 'payments', 'invoices', 'venue-charges'];
   if (!known.includes(seg[0] ?? '')) return gatewayNotFound();
   // Like the gateway: /admin/{proxy+} exists only for GET and PATCH.
   if (seg[0] === 'admin' && (seg.length < 2 || !['GET', 'PATCH'].includes(method))) return gatewayNotFound();
@@ -754,7 +771,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
   if (seg[0] === 'me') {
     if (path === '/me/events' && method === 'GET') {
       // With each event's average rating (G2 can keep it by listening to G1's "reviews" exchange).
-      return json(200, db.events.filter((e) => e.promoter_id === caller.id).map((e) => ({ ...e, ...ratingOf(db.reviews.filter((r) => r.event_id === e.event_id)) })));
+      return json(200, db.events.filter((e) => e.promoter_id === caller.id).map((e) => ({ ...e, ...ratingOf(eventReviews(db, e.event_id)) })));
     }
     return problem(404, 'Not Found', 'try GET /me/events');
   }
@@ -854,36 +871,6 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     if (has('admin')) return json(200, db.venueCharges);
     if (!has('promoter')) return problem(403, 'Forbidden', 'promoter or admin role required');
     return json(200, db.venueCharges.filter((c) => c.promoter_id === caller.id));
-  }
-
-  // ---- Reviews (G1) ----
-  // A review rates an event; it also carries the event's place, so places can be rated and reviewed.
-  if (path === '/reviews' && method === 'GET') {
-    const ev = u.searchParams.get('event_id');
-    const venue = u.searchParams.get('venue_id');
-    return json(200, db.reviews.filter((r) => (!ev || r.event_id === ev) && (!venue || r.venue_id === venue)));
-  }
-  if (path === '/reviews' && method === 'POST') {
-    // Body: { event_id, rating, place_rating, comment }. Only for a concluded event, one per person.
-    const b = body as Row;
-    const e = db.events.find((x) => x.event_id === b.event_id);
-    if (!e) return problem(404, 'Not Found', 'event not found');
-    if (!concluded(e)) return problem(409, 'Conflict', 'you can review an event once it has taken place');
-    const rating = Number(b.rating);
-    if (!(rating >= 1 && rating <= 5)) return problem(400, 'Bad Request', 'rating must be 1-5');
-    const place = e.venue as Row | null;
-    const placeRating = Number(b.place_rating);
-    if (place && !(placeRating >= 1 && placeRating <= 5)) return problem(400, 'Bad Request', 'place_rating must be 1-5');
-    if (db.reviews.some((r) => r.event_id === e.event_id && r.author_id === caller.id)) return problem(409, 'Conflict', 'you have already reviewed this event');
-    const me = db.users.find((x) => x.user_id === caller.id);
-    const r: Row = {
-      review_id: uuid(), event_id: e.event_id, event_title: e.title, venue_id: place?.venue_id ?? null, venue_name: place?.name ?? null,
-      author_id: caller.id, author_name: me ? `${me.name.split(' ')[0]} ${me.name.split(' ')[1]?.[0] ?? ''}.`.trim() : 'Anonymous',
-      rating, place_rating: place ? placeRating : null, comment: String(b.comment ?? '').slice(0, 1000), created_at: new Date().toISOString(),
-    };
-    db.reviews.unshift(r);
-    save(db);
-    return json(201, r);
   }
 
   // ---- Places (G5), as in G5's openapi.yaml ----
@@ -1012,4 +999,103 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
   }
 
   return problem(405, 'Method Not Allowed', `${method} ${path} is not supported by the demo backend`);
+}
+
+/**
+ * G1 Reviews, as in G1's openapi.json. Reads are public; writes need a token (the gateway answers 401
+ * without one). Errors are G1's problems, with a code.
+ */
+function g1Reviews(db: Db, req: Request, method: string, seg: string[], q: URLSearchParams, body: Row): Response {
+  const bad = (detail: string) => g1Problem(400, 'VALIDATION_ERROR', 'Validation error', detail);
+  const validRating = (v: unknown) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 5;
+  const validContent = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && v.length <= 2000);
+
+  if (seg[0] === 'ratings') {
+    if (method !== 'GET') return gatewayNotFound();
+    if (seg[1] === 'events' && seg.length === 3) {
+      if (!UUID_RE.test(seg[2])) return bad('eventId must be a UUID');
+      return json(200, { ...aggregate(eventReviews(db, seg[2])), eventId: seg[2] });
+    }
+    if (seg[1] === 'venues' && seg.length === 2) {
+      // Only venues with at least one review.
+      const ids = [...new Set(db.reviews.filter((r) => r.target === 'VENUE').map((r) => String(r.venueId)))];
+      return json(200, ids.map((venueId) => {
+        const { average, count, stampedAt } = aggregate(venueReviews(db, venueId));
+        return { venueId, average, count, stampedAt };
+      }));
+    }
+    if (seg[1] === 'venues' && seg.length === 3) {
+      if (!UUID_RE.test(seg[2])) return bad('venueId must be a UUID');
+      return json(200, { ...aggregate(venueReviews(db, seg[2])), venueId: seg[2] });
+    }
+    return g1Problem(404, 'NOT_FOUND', 'Not Found');
+  }
+
+  // /reviews and /reviews/{reviewId}
+  if (seg.length > 2) return g1Problem(404, 'NOT_FOUND', 'Not Found');
+  const id = seg[1];
+  if (method === 'GET' && !id) {
+    for (const k of ['eventId', 'venueId', 'userId']) {
+      const v = q.get(k);
+      if (v && !UUID_RE.test(v)) return bad(`${k} must be a UUID`);
+    }
+    const target = q.get('target');
+    if (target && target !== 'EVENT' && target !== 'VENUE') return bad('target must be EVENT or VENUE');
+    const is = (k: string, v: unknown) => !q.get(k) || v === q.get(k);
+    return json(200, db.reviews.filter((r) => is('eventId', r.eventId) && is('venueId', r.venueId) && is('userId', r.userId) && (!target || r.target === target)));
+  }
+  if (id && !UUID_RE.test(id)) return bad('reviewId must be a UUID');
+  const found = id ? db.reviews.find((r) => r.reviewId === id) : undefined;
+  if (method === 'GET') return found ? json(200, found) : g1Problem(404, 'REVIEW_NOT_FOUND', 'Review not found');
+
+  // POST /reviews, PATCH and DELETE /reviews/{reviewId}; nothing else is routed.
+  if (!(method === 'POST' && !id) && !((method === 'PATCH' || method === 'DELETE') && id)) return gatewayNotFound();
+  const caller = authenticate(req);
+  if (!caller) return gatewayUnauthorized();
+
+  if (method === 'POST') {
+    // Checks in G1's order: the body, the event (ended, not cancelled), one review per person and
+    // target, and last whether the person had a ticket (G1 asks G3).
+    if (typeof body.eventId !== 'string' || !UUID_RE.test(body.eventId)) return bad('eventId must be a UUID');
+    if (body.target !== 'EVENT' && body.target !== 'VENUE') return bad('target must be EVENT or VENUE');
+    if (!validRating(body.rating)) return bad('rating must be an integer from 1 to 5');
+    if (!validContent(body.content)) return bad('content must be at most 2000 characters');
+    const e = db.events.find((x) => x.event_id === body.eventId);
+    if (e?.status === 'cancelled') return g1Problem(422, 'EVENT_CANCELLED', 'Event cancelled');
+    if (!e || !concluded(e)) return g1Problem(422, 'EVENT_NOT_ENDED', 'Event not ended');
+    if (db.reviews.some((r) => r.eventId === e.event_id && r.target === body.target && r.userId === caller.id)) {
+      return g1Problem(409, 'ALREADY_REVIEWED', 'Already reviewed');
+    }
+    const attended = db.tickets.some((t) => t.user_id === caller.id && t.event_id === e.event_id && t.status !== 'returned');
+    if (!attended) return g1Problem(403, 'NOT_ATTENDEE', 'Not an attendee');
+    const r: Row = {
+      reviewId: uuid(), eventId: e.event_id, target: body.target,
+      venueId: body.target === 'VENUE' ? ((e.venue as Row | null)?.venue_id ?? null) : null,
+      userId: caller.id, rating: body.rating, content: (body.content as string | null | undefined) ?? null,
+      createdAt: new Date().toISOString(), updatedAt: null,
+    };
+    db.reviews.unshift(r);
+    save(db);
+    return json(201, r);
+  }
+
+  if (!found) return g1Problem(404, 'REVIEW_NOT_FOUND', 'Review not found');
+  if (method === 'PATCH') {
+    // Only rating and content; content null removes the comment. The author only (admins can't edit).
+    const extra = Object.keys(body).filter((k) => k !== 'rating' && k !== 'content');
+    if (extra.length) return bad(`not allowed: ${extra.join(', ')}`);
+    if (body.rating !== undefined && body.rating !== null && !validRating(body.rating)) return bad('rating must be an integer from 1 to 5');
+    if (!validContent(body.content)) return bad('content must be at most 2000 characters');
+    if (found.userId !== caller.id) return g1Problem(403, 'NOT_AUTHOR', 'Not the author');
+    if (typeof body.rating === 'number') found.rating = body.rating;
+    if ('content' in body) found.content = body.content ?? null;
+    found.updatedAt = new Date().toISOString();
+    save(db);
+    return json(200, found);
+  }
+  // DELETE: the author, or an admin (moderation).
+  if (found.userId !== caller.id && !caller.roles.includes('admin')) return g1Problem(403, 'NOT_AUTHOR', 'Not the author');
+  db.reviews = db.reviews.filter((r) => r !== found);
+  save(db);
+  return new Response(null, { status: 204, headers: { 'x-demo-backend': 'true' } });
 }

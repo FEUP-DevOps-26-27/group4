@@ -1,9 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { Building2, CalendarClock, CalendarPlus, CreditCard, Plus, QrCode, Search, Star, Ticket, Undo2 } from 'lucide-react';
-import { ReviewForm } from './EventsPage';
 import { VenueCard } from './VenuesPages';
-import { ReviewList, ReviewsDrawer, ratingLabel } from '../components/Reviews';
+import { ReviewForm, ReviewList, ReviewsDrawer, ratingLabel, type ReviewsTarget } from '../components/Reviews';
 import { isConcluded } from '../lib/events';
 import { VENUE_TYPES, addDays, amount, dayOf, freeStarts, toAmount, typeLabel, type Venue } from '../lib/venues';
 import { api, describeError } from '../lib/api';
@@ -123,7 +122,7 @@ function TicketWallet() {
       {upcoming.length > 0 && <div className="grid gap-4 md:grid-cols-2">{upcoming.map(card)}</div>}
       {past.length > 0 && (
         <>
-          <h2 className="mb-3 mt-8 text-sm font-semibold text-ink-900">Past events: review the event and its place</h2>
+          <h2 className="mb-3 mt-8 text-sm font-semibold text-ink-900">Past events: review the event and its venue</h2>
           <div className="grid gap-4 md:grid-cols-2">{past.map(card)}</div>
         </>
       )}
@@ -132,7 +131,7 @@ function TicketWallet() {
         {reviewing && (
           <ReviewForm
             eventId={s(reviewing.event_id ?? (reviewing.event as Row | undefined)?.event_id)}
-            hasPlace
+            hasVenue
             onDone={() => setReviewing(null)}
           />
         )}
@@ -202,11 +201,22 @@ export function BillingPage() {
 }
 
 // ---------------- Reviews (G1) ----------------
+// Your reviews (to edit or delete them) and everyone's, newest first. G1 lists reviews by author
+// (?userId=) or all of them; each one rates an event or the venue it took place in.
 export function ReviewsPage() {
+  const { claims } = useAuth();
+  const [tab, setTab] = useState<'mine' | 'all'>('mine');
   return (
     <>
-      <PageHeader eyebrow="G1 Reviews" title="Reviews" description="What people say about past events and their places. To write one, go to My tickets: events you attended have a “Write a review” button." actions={<Link to="/tickets"><Button variant="secondary">My tickets</Button></Link>} />
-      <ResourceView path="/reviews" owner="G1 Reviews" emptyTitle="No reviews yet" emptyText="Reviews appear once attendees rate an event." />
+      <PageHeader eyebrow="G1 Reviews" title="Reviews" description="What people say about past events and their venues. To write one, go to My tickets: events you attended have a “Write a review” button." actions={<Link to="/tickets"><Button variant="secondary">My tickets</Button></Link>} />
+      <div className="mb-5">
+        <Tabs value={tab} onChange={setTab} items={[{ value: 'mine', label: 'Your reviews' }, { value: 'all', label: 'Everyone’s' }]} />
+      </div>
+      <Card className="p-5">
+        {tab === 'mine' && claims?.sub
+          ? <ReviewList key="mine" scope={{ user: claims.sub }} empty="You haven’t reviewed anything yet." />
+          : <ReviewList key="all" scope="all" empty="No reviews yet. They appear once attendees rate an event." />}
+      </Card>
     </>
   );
 }
@@ -220,7 +230,7 @@ export function EventStudioPage() {
   const [version, setVersion] = useState(0);
   const [cancelling, setCancelling] = useState<string | null>(null);
   const [postponing, setPostponing] = useState<Row | null>(null);
-  const [reviewing, setReviewing] = useState<{ title: string; query: string } | null>(null);
+  const [reviewing, setReviewing] = useState<ReviewsTarget | null>(null);
   const refresh = () => setVersion((v) => v + 1);
 
   async function cancel(row: Row, reload: () => void) {
@@ -260,7 +270,7 @@ export function EventStudioPage() {
           const open = !/cancel|ended|finished|concluded/i.test(status) && !(row.starts_at && new Date(s(row.starts_at)).getTime() < Date.now());
           return (
             <div className="flex flex-wrap justify-end gap-2">
-              <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing({ title: `Reviews · ${s(row.title ?? row.name)}`, query: `event_id=${encodeURIComponent(id)}` })}>
+              <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing({ title: `Reviews · ${s(row.title ?? row.name)}`, scope: { event: id } })}>
                 {ratingLabel(row)}
               </Button>
               {open && <Button size="sm" variant="secondary" icon={<CalendarClock className="size-3.5" />} onClick={() => setPostponing(row)}>Postpone</Button>}
@@ -461,7 +471,7 @@ function NewEventDrawer({ open, onClose, onCreated }: { open: boolean; onClose: 
             {offers.map(({ venue, starts }) => (
               <VenueCard key={venue.id} v={venue}>
                 <button type="button" onClick={() => setReviewsFor(reviewsFor === venue.id ? null : venue.id)} className="mt-1 text-xs font-semibold text-brand-700 hover:underline">{reviewsFor === venue.id ? 'Hide reviews' : 'Show reviews'}</button>
-                {reviewsFor === venue.id && <div className="mt-3"><ReviewList query={`venue_id=${encodeURIComponent(venue.id)}`} /></div>}
+                {reviewsFor === venue.id && <div className="mt-3"><ReviewList scope={{ venue: venue.id }} /></div>}
                 <p className="mt-3 text-xs font-medium text-ink-500">{days === 1 ? 'Free on' : `Free for ${days} days from`}</p>
                 <div className="mt-1.5 flex flex-wrap gap-2">
                   {starts.slice(0, 14).map((d) => (

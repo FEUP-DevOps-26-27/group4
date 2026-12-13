@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Braces, RefreshCw, Table2 } from 'lucide-react';
 import { formatValue, humanizeKey, isIsoDate } from '../lib/format';
 import { asList, useApi } from '../lib/useApi';
-import { Stars } from '../pages/EventsPage';
+import { Stars } from './Reviews';
 import { Badge, Button, Card, CopyButton, Drawer, EmptyState, ErrorState, JsonView, Skeleton, StatusBadge, cx } from './ui';
 
 type Row = Record<string, unknown>;

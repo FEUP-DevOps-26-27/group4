@@ -205,7 +205,8 @@ What remains possible: a server that is not a browser can still call login and u
 | `/users/{proxy+}` | Users | JWT |
 | `GET /events` | G2 | Public |
 | `/events`, `/events/*`, `/promoters/*`, `/me/*` | G2 | JWT |
-| `/reviews/*` | G1 | JWT |
+| `GET /reviews`, `GET /reviews/*`, `GET /ratings`, `GET /ratings/*` | G1 | Public |
+| `/reviews/*`, `/ratings/*` (other methods) | G1 | JWT |
 | `/venues/*` | G5 | JWT |
 | `/reservations/*`, `/tickets/*`, `/ticketing/*` | G3 Ticketing | JWT |
 | `/payments/*`, `/invoices/*`, `/venue-charges/*` | G3 Billing | JWT |
