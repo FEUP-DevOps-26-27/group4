@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Building2, CalendarRange, EyeOff, Eye, Pencil, Plus, Search, Star, Store, Trash2 } from 'lucide-react';
-import { Stars } from './EventsPage';
-import { ReviewsDrawer } from '../components/Reviews';
+import { ReviewsDrawer, Stars, type ReviewsTarget } from '../components/Reviews';
 import { api, describeError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDate, formatMoney } from '../lib/format';
@@ -61,7 +60,7 @@ export function VenuesPage() {
   const { hasRole } = useAuth();
   const [f, setF] = useState({ city: '', type: '', minCapacity: '' });
   const [query, setQuery] = useState('');
-  const [reviewing, setReviewing] = useState<{ title: string; query: string } | null>(null);
+  const [reviewing, setReviewing] = useState<ReviewsTarget | null>(null);
   const { data, error, loading, reload } = useApi<unknown>(`/venues${query}`);
   const venues = (asList(data) ?? []) as unknown as Venue[];
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -102,7 +101,7 @@ export function VenuesPage() {
         <ul className="grid gap-3 md:grid-cols-2">
           {venues.map((v) => (
             <VenueCard key={v.id} v={v} actions={
-              <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing({ title: `Reviews · ${v.name}`, query: `venue_id=${encodeURIComponent(v.id)}` })}>
+              <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing({ title: `Reviews · ${v.name}`, scope: { venue: v.id } })}>
                 Reviews
               </Button>
             } />
@@ -126,7 +125,7 @@ export function MyVenuesPage() {
   const [error, setError] = useState<unknown>(null);
   const [editing, setEditing] = useState<Venue | 'new' | null>(null);
   const [bookingsOf, setBookingsOf] = useState<Venue | null>(null);
-  const [reviewing, setReviewing] = useState<{ title: string; query: string } | null>(null);
+  const [reviewing, setReviewing] = useState<ReviewsTarget | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -198,7 +197,7 @@ export function MyVenuesPage() {
                 {v.listed
                   ? <Button size="sm" variant="secondary" icon={<EyeOff className="size-3.5" />} loading={busy === `unlist:${v.id}`} onClick={() => act(v, 'unlist')}>Unlist</Button>
                   : <Button size="sm" variant="secondary" icon={<Eye className="size-3.5" />} loading={busy === `relist:${v.id}`} onClick={() => act(v, 'relist')}>List again</Button>}
-                <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing({ title: `Reviews · ${v.name}`, query: `venue_id=${encodeURIComponent(v.id)}` })}>Reviews</Button>
+                <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing({ title: `Reviews · ${v.name}`, scope: { venue: v.id } })}>Reviews</Button>
                 <Button size="sm" variant="secondary" icon={<Trash2 className="size-3.5" />} loading={busy === `remove:${v.id}`} onClick={() => act(v, 'remove')}>Remove</Button>
               </>
             } />

@@ -125,9 +125,11 @@ const routes = [
   ['GET', '/admin/+', 'users', true], // admin tools; the Users service checks the caller is a current admin
   ['PATCH', '/admin/+', 'users', true],
   ['GET', '/events', 'g2', false], // public catalogue search
+  ['GET', '/reviews/*', 'g1', false], // reviews and ratings are public to read; writes need a token
+  ['GET', '/ratings/*', 'g1', false],
   ...[
     ['g2', ['events', 'promoters', 'me']],
-    ['g1', ['reviews']],
+    ['g1', ['reviews', 'ratings']],
     ['g5', ['venues']],
     ['g3Ticketing', ['reservations', 'tickets', 'ticketing']],
     ['g3Billing', ['payments', 'invoices', 'venue-charges']],

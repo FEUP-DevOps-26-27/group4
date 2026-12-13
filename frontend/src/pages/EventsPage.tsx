@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { CalendarDays, Clock, MapPin, Minus, Plus, Search, SlidersHorizontal, Star, Ticket, X } from 'lucide-react';
+import { CalendarDays, Clock, MapPin, Minus, Plus, Search, SlidersHorizontal, Ticket, X } from 'lucide-react';
 import { api, describeError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { normalizeEvent, posterFor, isSoldOut, isCancelled, isConcluded, type EventView } from '../lib/events';
 import { formatDate, formatMoney, formatValue, humanizeKey } from '../lib/format';
 import { useToast } from '../lib/toast';
 import { asList, useApi } from '../lib/useApi';
+import { ReviewForm, ReviewList } from '../components/Reviews';
 import { Button, Card, Drawer, EmptyState, ErrorState, JsonView, PageHeader, Select, Skeleton, StatusBadge, cx } from '../components/ui';
 
 export function EventsPage() {
@@ -298,12 +299,7 @@ function EventDrawer({ event: e, onClose, onChanged }: { event: EventView | null
           ))}
         </dl>
       )}
-      {token && e.id && <EventReviews eventId={e.id} concluded={concluded} hasPlace={!!e.venueName} />}
-      {!token && (
-        <p className="mt-8 text-sm text-ink-500">
-          <Link to="/login" state={{ from: location.pathname }} className="font-semibold text-brand-700 hover:underline">Sign in</Link> to read and write reviews.
-        </p>
-      )}
+      {e.id && <EventReviews eventId={e.id} concluded={concluded} hasVenue={!!e.venueName} />}
     </Drawer>
   );
 }
@@ -317,114 +313,27 @@ function Info({ icon, label, value }: { icon?: ReactNode; label: string; value: 
   );
 }
 
-function EventReviews({ eventId, concluded, hasPlace }: { eventId: string; concluded: boolean; hasPlace: boolean }) {
-  const { data, error, loading, reload } = useApi<unknown>(`/reviews?event_id=${encodeURIComponent(eventId)}`);
-  const reviews = (asList(data) ?? []).filter((r) => !r.event_id || r.event_id === eventId);
-
+/** The event's rating and reviews (G1), public to read. Signed-in attendees review it once it has ended. */
+function EventReviews({ eventId, concluded, hasVenue }: { eventId: string; concluded: boolean; hasVenue: boolean }) {
+  const { token } = useAuth();
+  const location = useLocation();
+  const [version, setVersion] = useState(0);
   return (
     <section className="mt-8">
       <h3 className="mb-3 text-sm font-semibold text-ink-900">Reviews</h3>
-      {loading && !data ? (
-        <Skeleton className="h-16" />
-      ) : error ? (
-        <ErrorState compact error={error} owner="G1 Reviews" onRetry={reload} />
-      ) : reviews.length === 0 ? (
-        <p className="text-sm text-ink-500">No reviews yet.{concluded ? ' Be the first.' : ''}</p>
-      ) : (
-        <ul className="space-y-3">
-          {reviews.map((r, i) => (
-            <li key={String(r.review_id ?? i)} className="rounded-xl bg-ink-50 p-3.5">
-              <div className="flex items-center justify-between">
-                <Stars value={Number(r.rating) || 0} />
-                <span className="text-xs text-ink-400">{String(r.author_name ?? '')}</span>
-              </div>
-              {typeof r.place_rating === 'number' && (
-                <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500">Place <Stars value={r.place_rating} /></p>
-              )}
-              {typeof r.comment === 'string' && r.comment && <p className="mt-1.5 text-sm text-ink-700">{r.comment}</p>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {concluded ? (
+      <ReviewList scope={{ event: eventId }} version={version} empty={concluded ? 'No reviews yet. Been there? Be the first.' : 'No reviews yet.'} />
+      {!concluded ? (
+        <p className="mt-4 text-sm text-ink-500">You can review this event and its venue once it has ended.</p>
+      ) : token ? (
         <div className="mt-4 rounded-xl p-3.5 ring-1 ring-ink-100">
           <p className="mb-2 text-sm font-medium text-ink-700">Been there? Rate it</p>
-          <ReviewForm eventId={eventId} hasPlace={hasPlace} onDone={reload} />
+          <ReviewForm eventId={eventId} hasVenue={hasVenue} onDone={() => setVersion((v) => v + 1)} />
         </div>
       ) : (
-        <p className="mt-4 text-sm text-ink-500">You can review this event and its place once it has taken place.</p>
+        <p className="mt-4 text-sm text-ink-500">
+          <Link to="/login" state={{ from: location.pathname }} className="font-semibold text-brand-700 hover:underline">Sign in</Link> to review this event and its venue.
+        </p>
       )}
     </section>
-  );
-}
-
-/** Pick 1 to 5 stars. */
-function StarPicker({ label, value, onChange }: { label: string; value: number; onChange: (n: number) => void }) {
-  const [hover, setHover] = useState(0);
-  return (
-    <div className="flex items-center gap-3">
-      <span className="w-20 text-sm text-ink-600">{label}</span>
-      <div className="flex gap-1" onMouseLeave={() => setHover(0)} role="radiogroup" aria-label={`${label} rating`}>
-        {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} type="button" role="radio" aria-checked={value === n} aria-label={`${label}: ${n} star${n > 1 ? 's' : ''}`} onMouseEnter={() => setHover(n)} onClick={() => onChange(n)} className="p-0.5">
-            <Star className={cx('size-6 transition-colors', (hover || value) >= n ? 'fill-amber-400 text-amber-400' : 'text-ink-300')} />
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/**
- * A review of a concluded event: a rating for the event and one for its place, and a comment
- * (POST /reviews { event_id, rating, place_rating, comment } · G1 Reviews).
- */
-export function ReviewForm({ eventId, hasPlace, onDone }: { eventId: string; hasPlace: boolean; onDone?: () => void }) {
-  const toast = useToast();
-  const [rating, setRating] = useState(0);
-  const [placeRating, setPlaceRating] = useState(0);
-  const [comment, setComment] = useState('');
-  const [busy, setBusy] = useState(false);
-  const ready = rating > 0 && (!hasPlace || placeRating > 0);
-
-  async function submit() {
-    setBusy(true);
-    try {
-      await api('POST', '/reviews', { body: { event_id: eventId, rating, ...(hasPlace && { place_rating: placeRating }), comment } });
-      toast({ tone: 'success', title: 'Thanks for your review' });
-      setRating(0);
-      setPlaceRating(0);
-      setComment('');
-      onDone?.();
-    } catch (err) {
-      const { title, detail } = describeError(err, 'G1 Reviews');
-      toast({ tone: 'error', title, detail });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="space-y-2">
-      <StarPicker label="The event" value={rating} onChange={setRating} />
-      {hasPlace && <StarPicker label="The place" value={placeRating} onChange={setPlaceRating} />}
-      {rating > 0 && (
-        <div className="fade-in space-y-3 pt-1">
-          <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} maxLength={1000} placeholder="What stood out? (optional)" aria-label="Comment"
-            className="block w-full rounded-lg px-3 py-2 text-sm ring-1 ring-inset ring-ink-200 placeholder:text-ink-400 focus:outline-none focus:ring-2 focus:ring-brand-500" />
-          <Button size="sm" onClick={submit} loading={busy} disabled={!ready}>Post review</Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function Stars({ value }: { value: number }) {
-  return (
-    <span className="flex" aria-label={`${value} out of 5`}>
-      {[1, 2, 3, 4, 5].map((n) => (
-        <Star key={n} className={cx('size-4', value >= n ? 'fill-amber-400 text-amber-400' : 'text-ink-300')} />
-      ))}
-    </span>
   );
 }
