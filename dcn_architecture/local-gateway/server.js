@@ -113,8 +113,10 @@ const UPSTREAM_ENV = {
   users: 'USERS_URL', g1: 'G1_URL', g2: 'G2_URL', g3Ticketing: 'G3_TICKETING_URL', g3Billing: 'G3_BILLING_URL', g5: 'G5_URL',
 };
 
-// [method or ANY, exact path or prefix ("/x/*" also matches "/x"), upstream key, JWT required]
-// Order does not matter: like API Gateway, exact method beats ANY and exact paths beat prefixes.
+// [method or ANY, path, upstream key, JWT required]. A path is exact, one segment ("/x/{}" matches "/x/42",
+// not "/x" or "/x/42/y") or a prefix ("/x/*" also matches "/x").
+// Order does not matter: like API Gateway, exact method beats ANY, and exact paths beat one segment, which
+// beats prefixes.
 const routes = [
   ['POST', '/users/register', 'users', false],
   ['POST', '/users/login', 'users', false],
@@ -125,6 +127,7 @@ const routes = [
   ['GET', '/admin/+', 'users', true], // admin tools; the Users service checks the caller is a current admin
   ['PATCH', '/admin/+', 'users', true],
   ['GET', '/events', 'g2', false], // public catalogue search
+  ['GET', '/events/{}', 'g2', false], // public event details; deeper /events/{id}/... routes keep the token
   ['GET', '/reviews/*', 'g1', false], // reviews and ratings are public to read; writes need a token
   ['GET', '/ratings/*', 'g1', false],
   ...[
@@ -141,6 +144,7 @@ function matchRoute(method, path) {
     let s;
     if (p.endsWith('/+')) s = path.startsWith(p.slice(0, -1)) && path.length > p.length - 1 ? 1 : 0;
     else if (p.endsWith('/*')) s = path === p.slice(0, -2) || path.startsWith(p.slice(0, -1)) ? 1 : 0;
+    else if (p.endsWith('/{}')) s = path.startsWith(p.slice(0, -2)) && /^[^/]+$/.test(path.slice(p.length - 2)) ? 2 : 0;
     else s = path === p ? 3 : 0;
     if (!s) return 0;
     if (m === method) return s + 1;

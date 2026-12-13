@@ -2,20 +2,22 @@
  * In-browser demo backend, used when no VITE_API_URL is configured.
  *
  * The Users routes copy the real service (users-service/src/app.js): same validation, status codes and
- * problem+json bodies. The other groups' domains (events, ticketing, billing, reviews, venues) are
- * illustrative stand-ins, because their contracts live in other repositories.
+ * problem+json bodies. Events (G2), ticket types and reservations (G3 Ticketing), reviews (G1) and
+ * venues (G5) follow those groups' published APIs; tickets, returns and billing still follow our earlier
+ * proposal for G3.
  * State is kept in localStorage so it survives reloads; "Reset demo data" on the System page clears it.
  */
 import { b64urlEncode, decodeJwt, rolesFromClaims } from './jwt';
 import { JWT_AUDIENCE } from './config';
-import { VENUE_TYPES, addDays, daysBetween, rememberVenue, toAmount } from './venues';
+import { VENUE_TYPES, daysBetween, rememberVenue, toAmount } from './venues';
+import { CATEGORIES, STATUSES, validNif } from './events';
 
-// v7: roles are client / promoter / venue-manager / admin. Venues and bookings follow G5's openapi.yaml:
-// venue managers own venues; promoters find one with G5's search and G2 books it for the event's days.
-// The promoter sets the event's ticket prices (one or more levels); tickets can be returned for a refund;
-// reviews rate a concluded event and its place. Older saved demo data is discarded (see getDb).
-const KEY = 'dcn-mock-db-v8';
-const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4', 'dcn-mock-db-v5', 'dcn-mock-db-v6', 'dcn-mock-db-v7'];
+// v9: events follow G2's event-service.yaml (DRAFT → place → PUBLISHED → COMPLETED or CANCELLED) and
+// promoters register with G2's promoter service. Ticket types and prices live in G3 (ticketing
+// openapi.json): the promoter sets them, attendees reserve. Venues and bookings follow G5's openapi.yaml;
+// G2 books the place for the event's days. Reviews follow G1. Older saved demo data is discarded (see getDb).
+const KEY = 'dcn-mock-db-v9';
+const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4', 'dcn-mock-db-v5', 'dcn-mock-db-v6', 'dcn-mock-db-v7', 'dcn-mock-db-v8'];
 const ISSUER = 'https://demo.gateway.local';
 /** Same list, order and rules as users-service/src/lib.js. */
 const ROLES = ['client', 'promoter', 'venue-manager', 'admin'];
@@ -49,6 +51,8 @@ interface AuditRow {
 interface Db {
   users: MockUser[];
   events: Row[];
+  promoters: Row[];
+  ticketTypes: Row[];
   venues: Row[];
   bookings: Row[];
   reservations: Row[];
@@ -87,34 +91,39 @@ const aggregate = (reviews: Record<string, unknown>[]) => {
 };
 const eventReviews = (db: { reviews: Record<string, unknown>[] }, eventId: unknown) => db.reviews.filter((r) => r.target === 'EVENT' && r.eventId === eventId);
 const venueReviews = (db: { reviews: Record<string, unknown>[] }, venueId: unknown) => db.reviews.filter((r) => r.target === 'VENUE' && r.venueId === venueId);
-/** An event's rating as G2 keeps it on its events ("rating", "review_count"). */
-const ratingOf = (reviews: Record<string, unknown>[]) => {
-  const { average, count } = aggregate(reviews);
-  return { rating: average, review_count: count };
-};
 const GENERAL = 'General admission';
-type Level = { section: string; price: number; seats: number };
-type TicketPrice = Level & { left: number };
-/**
- * An event's ticket prices, set by its promoter (G2): several levels, such as a theatre's stalls and
- * balcony, or a single "General admission". "left" is how many tickets each level still has.
- */
-const ticketLevels = (levels: Level[], sold = 0): TicketPrice[] => {
-  const total = levels.reduce((n, x) => n + x.seats, 0);
-  return levels.map((x) => ({ ...x, left: Math.max(0, x.seats - Math.round((sold * x.seats) / total)) }));
-};
-/** Keeps price_from, capacity, tickets_left and the sold-out status in step with the event's ticket_prices. */
-const syncTickets = (e: Record<string, unknown>) => {
-  const tp = e.ticket_prices as TicketPrice[];
-  e.price_from = Math.min(...tp.map((p) => p.price));
-  e.capacity = tp.reduce((n, p) => n + p.seats, 0);
-  e.tickets_left = tp.reduce((n, p) => n + p.left, 0);
-  if (e.tickets_left === 0 && e.status === 'on_sale') e.status = 'sold_out';
-  else if (Number(e.tickets_left) > 0 && e.status === 'sold_out') e.status = 'on_sale';
-};
-/** Has the event taken place? (ended, or its start time has passed; a cancelled event never takes place) */
-const concluded = (e: Record<string, unknown>) =>
-  e.status === 'ended' || (e.status !== 'cancelled' && new Date(String(e.starts_at)).getTime() < Date.now());
+/** Has the event ended? G2 marks a PUBLISHED event COMPLETED once its end time has passed. */
+const concluded = (e: Row) =>
+  e.status === 'COMPLETED' || (e.status === 'PUBLISHED' && new Date(String(e.endDateTime)).getTime() < Date.now());
+const started = (e: Row) => new Date(String(e.startDateTime)).getTime() < Date.now();
+/** An event as G2 returns it (the booking id and the cancellation reason stay inside G2). */
+const EVENT_FIELDS = ['eventId', 'promoterId', 'title', 'description', 'category', 'minAge', 'maxTickets', 'status', 'placeId', 'placeName', 'city', 'startDateTime', 'endDateTime'];
+const eventView = (e: Row) => Object.fromEntries(EVENT_FIELDS.map((k) => [k, e[k] ?? null]));
+/** G2's page of events. */
+const pageOf = (rows: Row[], page: number, limit: number) => ({ items: rows.slice((page - 1) * limit, page * limit).map(eventView), total: rows.length, page, limit });
+/** G2's page and limit query parameters (defaults 1 and 20, limit at most 100). */
+function paging(q: URLSearchParams, errors: Row[]) {
+  const page = q.get('page') === null ? 1 : Number(q.get('page'));
+  const limit = q.get('limit') === null ? 20 : Number(q.get('limit'));
+  if (!Number.isInteger(page) || page < 1) errors.push({ path: 'page', message: 'must be a whole number, 1 or more' });
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) errors.push({ path: 'limit', message: 'must be a whole number from 1 to 100' });
+  return { page, limit };
+}
+/** G2 ends events on a schedule: a PUBLISHED event whose end has passed becomes COMPLETED. */
+function completeEnded(db: Db) {
+  let changed = false;
+  for (const e of db.events) {
+    if (e.status === 'PUBLISHED' && concluded(e)) {
+      e.status = 'COMPLETED';
+      changed = true;
+    }
+  }
+  return changed;
+}
+/** Ticket types as G3 keeps them: price in euros; taken = sold − returned + held. */
+const typesOf = (db: { ticketTypes: Row[] }, eventId: unknown) => db.ticketTypes.filter((t) => t.eventId === eventId);
+const takenOf = (t: Row) => Number(t.sold) - Number(t.returned) + Number(t.held);
+const availableOf = (t: Row) => Math.max(0, Number(t.quantity) - takenOf(t));
 const daysFromNow = (d: number, hour = 20) => {
   const t = new Date();
   t.setDate(t.getDate() + d);
@@ -160,49 +169,63 @@ async function seed(): Promise<Db> {
     place('Centro de Congressos de Lisboa', 'Praça das Indústrias 1', '1300-307', 'Lisboa', [38.6985, -9.196], 'conference centre', 6000, 30000, 7400,
       [['Auditório I', 1600, 1500], ['Auditório II', 600, 650]], [['projector', 12], ['interpretation booth', 4]]),
   ];
-  // G2 booked each event's venue with G5 for the event's day (bookings of past events have ended).
+  // G2's events, in G2's format. G2 booked each event's place with G5 for the event's days (bookings of
+  // past events have ended); the booking id stays inside G2. Ticket types and prices live in G3: in a
+  // theatre the promoter sells the stalls (60% of the seats) at 1.5 times the base price and the balcony
+  // at the base price.
   const bookings: Row[] = [];
-  // In a theatre the promoter sells two levels: the stalls (60% of the seats) at 1.5 times the base price,
-  // and the balcony at the base price.
-  const ev = (title: string, category: string, v: number, days: number, price: number, cap: number, left: number, description: string, tiers = false): Row => {
+  const ticketTypes: Row[] = [];
+  const ev = (title: string, category: string, v: number, days: number, price: number, cap: number, left: number, description: string, tiers = false, minAge: number | null = null): Row => {
     const venue = venues[v];
-    const levels: Level[] = tiers
-      ? [{ section: 'Plateia', price: Math.round(price * 1.5), seats: Math.round(cap * 0.6) }, { section: 'Balcão', price, seats: cap - Math.round(cap * 0.6) }]
-      : [{ section: GENERAL, price, seats: cap }];
+    const startDateTime = daysFromNow(days);
+    const endDateTime = daysFromNow(days, 23);
     const e: Row = {
-      event_id: uuid(), title, category, description,
-      starts_at: daysFromNow(days), days: 1, venue: { venue_id: venue.id, name: venue.name, city: (venue.address as Row).city },
-      participants: cap, currency: 'EUR', ticket_prices: ticketLevels(levels, cap - left),
-      status: days < 0 ? 'ended' : 'on_sale', promoter_id: promoter.user_id,
+      eventId: uuid(), promoterId: promoter.user_id, title, description, category, minAge, maxTickets: cap,
+      status: days < 0 ? 'COMPLETED' : 'PUBLISHED', placeId: venue.id, placeName: venue.name, city: (venue.address as Row).city,
+      startDateTime, endDateTime,
     };
-    const day = localDay(String(e.starts_at));
-    const b: Row = { id: uuid(), eventId: e.event_id, promoterId: promoter.user_id, venueId: venue.id, firstDay: day, lastDay: day, amount: venue.pricePerDay };
+    const day = localDay(startDateTime);
+    const b: Row = { id: uuid(), eventId: e.eventId, promoterId: promoter.user_id, venueId: venue.id, firstDay: day, lastDay: day, amount: venue.pricePerDay };
     bookings.push(b);
-    e.booking_id = b.id;
-    syncTickets(e);
+    e.bookingId = b.id;
+    const levels: [string, number, number][] = tiers
+      ? [['Plateia', Math.round(price * 1.5), Math.round(cap * 0.6)], ['Balcão', price, cap - Math.round(cap * 0.6)]]
+      : [[GENERAL, price, cap]];
+    for (const [name, p, quantity] of levels) {
+      const sold = Math.min(quantity, Math.round(((cap - left) * quantity) / cap));
+      ticketTypes.push({ ticketTypeId: uuid(), eventId: e.eventId, name, price: p, quantity, sold, returned: 0, held: 0 });
+    }
     return e;
   };
   const events = [
-    ev('Northern Lights Orchestra', 'Classical', 1, 6, 28, 1238, 412, 'An evening of Nordic symphonic works, from Sibelius to Grieg, performed by a 70-piece orchestra.'),
-    ev('Midnight Circuit', 'Electronic', 2, 12, 45, 20000, 6400, 'Four DJs, one stage and a light show built for the arena. Doors open at 21:00.'),
-    ev('Fado ao Vivo', 'Fado', 3, 3, 22, 880, 0, 'Traditional fado with guitarra portuguesa, in an intimate theatre setting.', true),
-    ev('Indie Weekender — Day 1', 'Indie', 0, 20, 35, 3000, 1730, 'Six bands across one long night. The first of two festival days.', true),
-    ev('Comedy Night: Unscripted', 'Comedy', 3, 9, 18, 880, 96, 'Improvised stand-up built from audience suggestions. Strictly 16+.', true),
-    ev('Jazz at the Hall', 'Jazz', 1, 27, 30, 1238, 640, 'A trio and a big band share the bill for an evening of standards and new work.'),
-    ev('Rock the Coliseu', 'Rock', 0, 41, 40, 3000, 2210, 'Three decades of Portuguese rock, played by the people who wrote it.', true),
-    ev('Tech Summit Keynotes', 'Conference', 2, 55, 120, 20000, 15200, 'A day of keynotes on distributed systems, cloud and AI.'),
-    // Concluded events, so there is something to review.
-    ev('Fado de Outono', 'Fado', 0, -30, 20, 3000, 0, 'An autumn night of fado, with three generations of fadistas.', true),
-    ev('Winter Strings', 'Classical', 1, -12, 25, 1238, 0, 'A string quartet plays Haydn and Shostakovich.'),
-    ev('Porto Tech Day', 'Conference', 4, -45, 60, 2500, 0, 'Talks and workshops across six rooms.'),
+    ev('Northern Lights Orchestra', 'MUSIC', 1, 6, 28, 1238, 412, 'An evening of Nordic symphonic works, from Sibelius to Grieg, performed by a 70-piece orchestra.'),
+    ev('Midnight Circuit', 'MUSIC', 2, 12, 45, 20000, 6400, 'Four DJs, one stage and a light show built for the arena. Doors open at 21:00.', false, 18),
+    ev('Fado ao Vivo', 'MUSIC', 3, 3, 22, 880, 0, 'Traditional fado with guitarra portuguesa, in an intimate theatre setting.', true),
+    ev('Indie Weekender — Day 1', 'MUSIC', 0, 20, 35, 3000, 1730, 'Six bands across one long night. The first of two festival days.', true),
+    ev('Comedy Night: Unscripted', 'THEATER', 3, 9, 18, 880, 96, 'Improvised stand-up built from audience suggestions.', true, 16),
+    ev('Jazz at the Hall', 'MUSIC', 1, 27, 30, 1238, 640, 'A trio and a big band share the bill for an evening of standards and new work.'),
+    ev('Rock the Coliseu', 'MUSIC', 0, 41, 40, 3000, 2210, 'Three decades of Portuguese rock, played by the people who wrote it.', true),
+    ev('Tech Summit Keynotes', 'CONFERENCE', 2, 55, 120, 20000, 15200, 'A day of keynotes on distributed systems, cloud and AI.'),
+    // Ended events, so there is something to review.
+    ev('Fado de Outono', 'MUSIC', 0, -30, 20, 3000, 0, 'An autumn night of fado, with three generations of fadistas.', true),
+    ev('Winter Strings', 'MUSIC', 1, -12, 25, 1238, 0, 'A string quartet plays Haydn and Shostakovich.'),
+    ev('Porto Tech Day', 'CONFERENCE', 4, -45, 60, 2500, 0, 'Talks and workshops across six rooms.'),
   ];
   // G1 reviews, as G1 stores them: each rates an ended event (target EVENT) or the venue it took place in
-  // (target VENUE; G1 learns the venue from the "event ended" message).
+  // (target VENUE; G1 learns the venue from the "event completed" message).
   const review = (e: Row, author: MockUser, target: 'EVENT' | 'VENUE', rating: number, content: string | null, daysAgo: number): Row => ({
-    reviewId: uuid(), eventId: e.event_id, target, venueId: target === 'VENUE' ? (e.venue as Row).venue_id : null,
+    reviewId: uuid(), eventId: e.eventId, target, venueId: target === 'VENUE' ? e.placeId : null,
     userId: author.user_id, rating, content, createdAt: daysFromNow(-daysAgo, 12), updatedAt: null,
   });
   const [fado, strings, techDay] = events.slice(-3);
+  // A draft of the demo promoter, still without a place: to try choosing one and publishing.
+  events.push({
+    eventId: uuid(), promoterId: promoter.user_id, title: 'Summer Sessions', category: 'MUSIC', minAge: null, maxTickets: 2000,
+    description: 'Open-air afternoon concerts by the river, with local bands and food trucks.',
+    status: 'DRAFT', placeId: null, placeName: null, city: null, startDateTime: daysFromNow(70, 17), endDateTime: daysFromNow(70, 23),
+  });
+  // The demo promoter's profile in G2's promoter service (a valid NIF).
+  const promoters: Row[] = [{ promoterId: promoter.user_id, taxId: '501964843', contactEmail: promoter.email }];
   const reviews: Row[] = [
     review(fado, client, 'EVENT', 5, 'Goosebumps from start to finish.', 29),
     review(fado, client, 'VENUE', 4, null, 29),
@@ -214,29 +237,30 @@ async function seed(): Promise<Db> {
     review(techDay, client, 'VENUE', 4, 'The smaller rooms filled up fast.', 44),
     review(techDay, visitor, 'EVENT', 3, 'Good talks, but too few seats in the workshops.', 44),
   ].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  // The client's tickets: two paid ones for an upcoming theatre show (to try returning one) and one for a
-  // concluded concert they have not reviewed yet (to try reviewing).
+  // The client's tickets: two paid ones for an upcoming theatre show (to try returning one) and one for an
+  // ended concert they have not reviewed yet (to try reviewing). Tickets, reservations and invoices keep
+  // the earlier G3 proposal's shape, which the wallet and billing pages read.
   const reservations: Row[] = [];
   const tickets: Row[] = [];
   const invoices: Row[] = [];
   const payments: Row[] = [];
-  const buy = (e: Row, section: string, qty: number, daysAgo: number) => {
-    const tp = (e.ticket_prices as TicketPrice[]).find((p) => p.section === section)!;
-    tp.left -= qty;
-    syncTickets(e);
+  const buy = (e: Row, name: string, qty: number, daysAgo: number) => {
+    const tt = ticketTypes.find((t) => t.eventId === e.eventId && t.name === name)!;
+    tt.sold = Number(tt.sold) + qty;
+    const price = Number(tt.price);
     const r: Row = {
-      reservation_id: uuid(), event_id: e.event_id, event_title: e.title, starts_at: e.starts_at, section, quantity: qty,
-      total: qty * tp.price, currency: 'EUR', status: 'confirmed', created_at: daysFromNow(-daysAgo, 10), user_id: client.user_id,
+      reservation_id: uuid(), event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime, section: name, quantity: qty,
+      total: qty * price, currency: 'EUR', status: 'confirmed', created_at: daysFromNow(-daysAgo, 10), user_id: client.user_id,
     };
     reservations.push(r);
     for (let i = 0; i < qty; i++) {
       tickets.push({
-        ticket_id: uuid(), reservation_id: r.reservation_id, event_id: e.event_id, event_title: e.title, starts_at: e.starts_at,
-        section, price: tp.price, currency: 'EUR', seat: `${section.slice(0, 2).toUpperCase()}-${110 + i}`, status: 'valid', user_id: client.user_id,
+        ticket_id: uuid(), reservation_id: r.reservation_id, event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime,
+        section: name, price, currency: 'EUR', seat: `${name.slice(0, 2).toUpperCase()}-${110 + i}`, status: 'valid', user_id: client.user_id,
       });
     }
     const inv: Row = {
-      invoice_id: uuid(), reservation_id: r.reservation_id, description: `${qty} × ${e.title} (${section})`, amount: r.total,
+      invoice_id: uuid(), reservation_id: r.reservation_id, description: `${qty} × ${e.title} (${name})`, amount: r.total,
       currency: 'EUR', status: 'paid', issued_at: r.created_at, user_id: client.user_id,
     };
     invoices.push(inv);
@@ -246,10 +270,10 @@ async function seed(): Promise<Db> {
   buy(strings, GENERAL, 1, 20);
   // G3 Billing: what promoters owe for the venues they booked (the amount of G5's booking).
   const charge = (e: Row, status: string, dueDays: number): Row => {
-    const b = bookings.find((x) => x.id === e.booking_id)!;
+    const b = bookings.find((x) => x.id === e.bookingId)!;
     return {
-      charge_id: uuid(), venue_id: b.venueId, venue_name: (e.venue as Row).name, event_id: e.event_id, booking_id: b.id, description: `Venue booking — ${e.title}`,
-      amount: Number(b.amount), currency: 'EUR', status, due_date: daysFromNow(dueDays, 0), promoter_id: e.promoter_id,
+      charge_id: uuid(), venue_id: b.venueId, venue_name: e.placeName, event_id: e.eventId, booking_id: b.id, description: `Venue booking — ${e.title}`,
+      amount: Number(b.amount), currency: 'EUR', status, due_date: daysFromNow(dueDays, 0), promoter_id: e.promoterId,
     };
   };
   const venueCharges: Row[] = [charge(events[3], 'pending', 14), charge(events[0], 'paid', -3)];
@@ -266,7 +290,7 @@ async function seed(): Promise<Db> {
     entry(6, 2, 'auth.login', client, client),
   ];
   return {
-    users: [client, promoter, venueMgr, admin, visitor], events, venues, bookings, reviews, venueCharges,
+    users: [client, promoter, venueMgr, admin, visitor], events, promoters, ticketTypes, venues, bookings, reviews, venueCharges,
     reservations, tickets, invoices, payments, audit,
   };
 }
@@ -332,6 +356,16 @@ const g1Problem = (status: number, code: string, title: string, detail?: string)
     headers: { 'content-type': 'application/problem+json', 'x-demo-backend': 'true' },
   });
 const gatewayNotFound = () => json(404, { message: 'Not Found' });
+/** G2's problems: a type, a title, the status, maybe a detail and the invalid fields. */
+const g2Problem = (status: number, type: string, title: string, detail?: string, errors?: Row[]) =>
+  new Response(JSON.stringify({ type: `/problems/${type}`, title, status, ...(detail && { detail }), ...(errors && { errors }) }), {
+    status,
+    headers: { 'content-type': 'application/problem+json', 'x-demo-backend': 'true' },
+  });
+const g2Invalid = (errors: Row[]) =>
+  g2Problem(422, 'validation-error', 'Invalid request', errors.map((e) => `${e.path} ${e.message}`).join('; '), errors);
+const g2NotFound = () => g2Problem(404, 'event-not-found', 'Event not found');
+const noContent = () => new Response(null, { status: 204, headers: { 'x-demo-backend': 'true' } });
 const publicUser = (u: MockUser) => ({ user_id: u.user_id, name: u.name, email: u.email, roles: u.roles });
 const adminUser = (u: MockUser) => ({ ...publicUser(u), disabled: u.disabled, created_at: u.created_at, updated_at: u.updated_at });
 const isStr = (v: unknown, max: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
@@ -508,14 +542,34 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     return problem(401, 'Unauthorized', 'service key required');
   }
 
-  // ---- Public catalogue ----
+  // ---- Events (G2): the public reads ----
+  // GET /events searches PUBLISHED events; GET /events/{id} is public too, except a DRAFT, which only its
+  // promoter sees (the gateway passes the token along when there is one).
+  if (completeEnded(db)) save(db);
   if (path === '/events' && method === 'GET') {
-    const q = (u.searchParams.get('q') ?? '').toLowerCase();
-    const list = db.events
-      .filter((e) => e.status !== 'ended')
-      .filter((e) => !q || JSON.stringify(e).toLowerCase().includes(q))
-      .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
-    return json(200, list);
+    const q = u.searchParams;
+    const errors: Row[] = [];
+    const { page, limit } = paging(q, errors);
+    const category = q.get('category');
+    if (category && !(CATEGORIES as readonly string[]).includes(category)) errors.push({ path: 'category', message: `must be one of ${CATEGORIES.join(', ')}` });
+    const from = q.get('from');
+    const to = q.get('to');
+    if (from && isNaN(Date.parse(from))) errors.push({ path: 'from', message: 'must be an ISO date-time' });
+    if (to && isNaN(Date.parse(to))) errors.push({ path: 'to', message: 'must be an ISO date-time' });
+    if (errors.length) return g2Invalid(errors);
+    const city = q.get('city')?.trim().toLowerCase();
+    const after = from ? new Date(from).toISOString() : null;
+    const before = to ? new Date(to).toISOString() : null;
+    const rows = db.events
+      .filter((e) => e.status === 'PUBLISHED' && (!category || e.category === category) && (!city || String(e.city ?? '').toLowerCase() === city))
+      .filter((e) => (!after || String(e.startDateTime) >= after) && (!before || String(e.startDateTime) <= before))
+      .sort((a, b) => String(a.startDateTime).localeCompare(String(b.startDateTime)));
+    return json(200, pageOf(rows, page, limit));
+  }
+  if (seg[0] === 'events' && seg.length === 2 && method === 'GET') {
+    const e = db.events.find((x) => x.eventId === seg[1]);
+    if (!e || (e.status === 'DRAFT' && e.promoterId !== authenticate(req)?.id)) return g2NotFound();
+    return json(200, eventView(e));
   }
   if (path === '/bookings' || path.startsWith('/bookings/') || path === '/internal' || path.startsWith('/internal/')) {
     return gatewayNotFound();
@@ -678,162 +732,355 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     return problem(404, 'Not Found', 'no such route');
   }
 
-  // ---- Events (G2) ----
-  // A promoter finds a venue with G5's search (GET /venues?city&minCapacity&from&to&days) and its free days
-  // (GET /venues/{id}/availability), then publishes the event on it. G2 books the venue with G5 for the
-  // event's days (POST /bookings, service to service), rebooks it when the event is postponed and cancels
-  // the booking when the event is cancelled. The demo does G5's part with G5's rules (requestBooking).
+  // ---- Events (G2), as in G2's event-service.yaml ----
+  // A promoter registers with G2's promoter service, creates an event as a DRAFT, books a place for it
+  // (G2 asks G5 for places that fit, then books one: POST /bookings, service to service), publishes it,
+  // and can then edit, postpone (G2 rebooks the place if the days change) or cancel it (G2 cancels the
+  // booking). The demo does G5's part with G5's rules (requestBooking).
   const isPromoter = has('promoter');
-  const isFuture = (iso: string) => new Date(iso).getTime() > Date.now();
+  const profileOf = (id: unknown) => db.promoters.find((p) => p.promoterId === id);
+  const notPromoterRole = () => g2Problem(403, 'forbidden', 'Forbidden', 'The promoter role is required');
+  const parseTime = (v: unknown) => (typeof v === 'string' && !isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+  /** The checks G2 makes on an event's title, description, category, maxTickets and minAge. */
+  const checkDetails = (b: Row, errors: Row[]) => {
+    if (!isStr(b.title, 200)) errors.push({ path: 'title', message: 'is required (at most 200 characters)' });
+    if (typeof b.description !== 'string' || b.description.length > 5000) errors.push({ path: 'description', message: 'is required (at most 5000 characters)' });
+    if (!(CATEGORIES as readonly string[]).includes(String(b.category))) errors.push({ path: 'category', message: `must be one of ${CATEGORIES.join(', ')}` });
+    if (!Number.isInteger(b.maxTickets) || (b.maxTickets as number) < 1) errors.push({ path: 'maxTickets', message: 'must be a whole number above 0' });
+    if (b.minAge !== undefined && b.minAge !== null && (!Number.isInteger(b.minAge) || (b.minAge as number) < 0)) errors.push({ path: 'minAge', message: 'must be a whole number, 0 or more' });
+  };
+  const checkTimes = (start: string | null, end: string | null, names: [string, string], errors: Row[]) => {
+    if (!start || new Date(start).getTime() <= Date.now()) errors.push({ path: names[0], message: 'must be an ISO date-time in the future' });
+    if (!end || (start && end <= start)) errors.push({ path: names[1], message: 'must be an ISO date-time after the start' });
+  };
+  const capacityOf = (e: Row) => Number(db.venues.find((v) => v.id === e.placeId)?.capacity ?? 0);
+  const daysOf = (start: unknown, end: unknown) => [localDay(String(start)), localDay(String(end))] as const;
+  /** G3 Billing's pending venue charge follows the event's booking (it hears of bookings from G5). */
+  const chargeFor = (e: Row, booking: Row) => {
+    const fields = { venue_id: booking.venueId, venue_name: e.placeName, booking_id: booking.id, amount: Number(booking.amount), due_date: e.startDateTime };
+    const ch = db.venueCharges.find((c) => c.event_id === e.eventId && c.status === 'pending');
+    if (ch) Object.assign(ch, fields);
+    else db.venueCharges.push({ charge_id: uuid(), event_id: e.eventId, description: `Venue booking — ${e.title}`, currency: 'EUR', status: 'pending', promoter_id: e.promoterId, ...fields });
+  };
+  /** G2 cancels the event's booking with G5 (DELETE /bookings/{id}), which frees its days. */
+  const releaseBooking = (e: Row) => {
+    db.bookings = db.bookings.filter((x) => !(x.id === e.bookingId && String(x.lastDay) >= todayDay()));
+    const ch = db.venueCharges.find((c) => c.event_id === e.eventId && c.status === 'pending');
+    if (ch) ch.status = 'void';
+  };
 
   if (seg[0] === 'events') {
     if (seg.length === 1 && method === 'POST') {
-      // Body: { title, category, description, venue_id, starts_at, days, ticket_prices: [{ section, price, seats }] }.
-      // Instead of ticket_prices, one price for everyone: { price_from, participants }.
-      if (!isPromoter) return problem(403, 'Forbidden', 'promoter role required');
-      const b = body as Row;
-      if (!isStr(b.title, 200)) return problem(400, 'Bad Request', 'title is required');
-      if (typeof b.starts_at !== 'string' || isNaN(Date.parse(b.starts_at))) return problem(400, 'Bad Request', 'starts_at must be an ISO date');
-      if (!isFuture(b.starts_at)) return problem(400, 'Bad Request', 'starts_at must be in the future');
-      const venue = db.venues.find((v) => v.id === b.venue_id);
-      if (!venue) return problem(400, 'Bad Request', 'venue_id is required: pick a venue from the search');
-      const days = b.days === undefined ? 1 : Number(b.days);
-      if (!Number.isInteger(days) || days < 1 || days > 30) return problem(400, 'Bad Request', 'days must be a whole number from 1 to 30');
-      let levels: Level[];
-      if (Array.isArray(b.ticket_prices)) {
-        levels = (b.ticket_prices as Row[]).map((p) => ({ section: String(p?.section ?? '').trim(), price: Number(p?.price), seats: Number(p?.seats) }));
-        if (!levels.length || levels.some((l) => !l.section || l.section.length > 50 || !(l.price >= 0) || !Number.isInteger(l.seats) || l.seats < 1)) {
-          return problem(400, 'Bad Request', 'each ticket price needs a section name, a price of 0 or more and at least 1 seat');
-        }
-        if (new Set(levels.map((l) => l.section.toLowerCase())).size !== levels.length) return problem(400, 'Bad Request', 'each section name must be different');
-      } else {
-        const participants = b.participants === undefined ? Number(venue.capacity) : Number(b.participants);
-        if (!Number.isInteger(participants) || participants < 1) return problem(400, 'Bad Request', 'participants must be a whole number above 0');
-        levels = [{ section: GENERAL, price: Math.max(0, Number(b.price_from) || 0), seats: participants }];
-      }
-      const participants = levels.reduce((n, l) => n + l.seats, 0);
-      if (participants > Number(venue.capacity)) return problem(409, 'Conflict', `the venue holds ${venue.capacity} people, and the tickets add up to ${participants}`);
-      const firstDay = localDay(b.starts_at);
-      const event_id = uuid();
-      const booking = requestBooking(db, { eventId: event_id, promoterId: caller.id, venueId: venue.id, firstDay, lastDay: addDays(firstDay, days - 1) });
-      if (booking instanceof Response) return booking;
+      if (!isPromoter) return notPromoterRole();
+      if (!profileOf(caller.id)) return g2Problem(403, 'not-a-promoter', 'Not a promoter', 'Register with POST /promoters first');
+      const errors: Row[] = [];
+      checkDetails(body, errors);
+      const start = parseTime(body.startDateTime);
+      const end = parseTime(body.endDateTime);
+      checkTimes(start, end, ['startDateTime', 'endDateTime'], errors);
+      if (errors.length) return g2Invalid(errors);
       const e: Row = {
-        event_id, title: b.title, category: b.category || 'Other', description: b.description || '',
-        starts_at: new Date(b.starts_at).toISOString(), days,
-        venue: { venue_id: venue.id, name: venue.name, city: (venue.address as Row).city },
-        participants, currency: 'EUR', ticket_prices: ticketLevels(levels),
-        status: 'on_sale', promoter_id: caller.id, booking_id: booking.id,
+        eventId: uuid(), promoterId: caller.id, title: String(body.title).trim(), description: body.description, category: body.category,
+        minAge: body.minAge ?? null, maxTickets: body.maxTickets, status: 'DRAFT', placeId: null, placeName: null, city: null,
+        startDateTime: start, endDateTime: end,
       };
-      syncTickets(e);
       db.events.push(e);
-      // G3 Billing would add this when it hears "Booking confirmed" from G5; the demo does it here.
-      db.venueCharges.push({
-        charge_id: uuid(), venue_id: venue.id, venue_name: venue.name, event_id, booking_id: booking.id, description: `Venue booking — ${e.title}`,
-        amount: Number(booking.amount), currency: 'EUR', status: 'pending', due_date: e.starts_at, promoter_id: caller.id,
-      });
       save(db);
-      return json(201, e);
+      return json(201, { eventId: e.eventId }, { location: `/events/${e.eventId}` });
     }
-    const e = db.events.find((x) => x.event_id === seg[1]);
-    if (!e) return problem(404, 'Not Found', 'event not found');
-    if (seg.length === 2 && method === 'GET') return json(200, e);
-    if (seg.length === 2 && method === 'PATCH') {
-      // Postpone: a later date at the same venue. G2 rebooks it with G5 (POST /bookings with replacesBookingId).
-      if (e.promoter_id !== caller.id) return problem(403, 'Forbidden', 'not your event');
-      if (['cancelled', 'ended'].includes(String(e.status))) return problem(409, 'Conflict', `the event is ${e.status}`);
-      const { starts_at } = body as Row;
-      if (typeof starts_at !== 'string' || isNaN(Date.parse(starts_at))) return problem(400, 'Bad Request', 'starts_at must be an ISO date');
-      if (new Date(starts_at).getTime() <= new Date(String(e.starts_at)).getTime()) return problem(400, 'Bad Request', 'the new date must be later than the current one');
-      const old = db.bookings.find((x) => x.id === e.booking_id);
-      if (!old) return problem(409, 'Conflict', 'the event has no venue booking any more');
-      const firstDay = localDay(starts_at);
-      const booking = requestBooking(db, { eventId: e.event_id, promoterId: e.promoter_id, venueId: old.venueId, firstDay, lastDay: addDays(firstDay, (Number(e.days) || 1) - 1) }, old.id);
-      if (booking instanceof Response) return booking;
-      e.booking_id = booking.id;
-      const ch = db.venueCharges.find((c) => c.event_id === e.event_id && c.status === 'pending');
-      if (ch) Object.assign(ch, { booking_id: booking.id, amount: Number(booking.amount), due_date: new Date(starts_at).toISOString() });
-      e.previous_starts_at ??= e.starts_at;
-      e.starts_at = new Date(starts_at).toISOString();
-      e.status = 'postponed';
+    const e = seg.length >= 2 ? db.events.find((x) => x.eventId === seg[1]) : undefined;
+    if (!e) return seg.length === 1 ? problem(405, 'Method Not Allowed', `${method} /events is not supported`) : g2NotFound();
+    const sub = seg[2];
+    if (seg.length === 3 && sub === 'rating' && method === 'GET') {
+      // G2 keeps each COMPLETED event's rating from G1's messages; {} before that.
+      if (e.status !== 'COMPLETED') return json(200, {});
+      const rs = eventReviews(db, e.eventId);
+      const { average } = aggregate(rs);
+      return json(200, { averageRating: average, reviewCount: rs.length, ...(u.searchParams.get('includeReviews') === 'true' && { reviews: rs }) });
+    }
+    const mine = e.promoterId === caller.id;
+    if (e.status === 'DRAFT' && !mine) return g2NotFound();
+    if (!isPromoter) return notPromoterRole();
+    if (!mine) return g2Problem(403, 'not-event-owner', 'Forbidden', 'Only the event’s promoter can change it');
+    const inState = (...ok: string[]) => (ok.includes(String(e.status)) ? null : g2Problem(409, 'invalid-event-state', 'Conflict', `The event is ${e.status}`));
+
+    if (seg.length === 2 && method === 'PUT') {
+      const wrong = inState('DRAFT', 'PUBLISHED');
+      if (wrong) return wrong;
+      const errors: Row[] = [];
+      checkDetails(body, errors);
+      if (errors.length) return g2Invalid(errors);
+      if (body.placeId !== undefined && body.placeId !== null && body.placeId !== e.placeId) {
+        return g2Problem(422, 'place-change-not-allowed', 'Invalid request', 'Change the place with PUT /events/{id}/place');
+      }
+      const max = body.maxTickets as number;
+      if (e.placeId && max > capacityOf(e)) return g2Problem(409, 'capacity-exceeded', 'Conflict', `${e.placeName} holds ${capacityOf(e)} people`);
+      const taken = typesOf(db, e.eventId).reduce((n, t) => n + takenOf(t), 0);
+      if (max < taken) return g2Problem(409, 'below-tickets-taken', 'Conflict', `${taken} tickets are already sold or held`);
+      Object.assign(e, { title: String(body.title).trim(), description: body.description, category: body.category, maxTickets: max, minAge: body.minAge ?? null });
       save(db);
-      return json(200, e);
+      return noContent();
     }
     if (seg.length === 2 && method === 'DELETE') {
-      // G2 cancels the venue booking with G5 (DELETE /bookings/{id}), which frees its days.
-      if (e.promoter_id !== caller.id && !has('admin')) return problem(403, 'Forbidden', 'not your event');
-      db.bookings = db.bookings.filter((x) => !(x.id === e.booking_id && String(x.lastDay) >= todayDay()));
-      e.status = 'cancelled';
+      const wrong = inState('DRAFT');
+      if (wrong) return wrong;
+      releaseBooking(e);
+      db.events = db.events.filter((x) => x !== e);
       save(db);
-      return json(200, e);
+      return noContent();
     }
-    return problem(405, 'Method Not Allowed', `${method} not supported here`);
-  }
-  if (seg[0] === 'me') {
-    if (path === '/me/events' && method === 'GET') {
-      // With each event's average rating (G2 can keep it by listening to G1's "reviews" exchange).
-      return json(200, db.events.filter((e) => e.promoter_id === caller.id).map((e) => ({ ...e, ...ratingOf(eventReviews(db, e.event_id)) })));
+    if (seg.length === 3 && sub === 'places' && method === 'GET') {
+      // G2 asks G5 for Listed places that hold maxTickets and are free on the event's days.
+      const wrong = inState('DRAFT');
+      if (wrong) return wrong;
+      const city = u.searchParams.get('city')?.trim().toLowerCase();
+      const [first, last] = daysOf(e.startDateTime, e.endDateTime);
+      return json(200, db.venues
+        .filter((v) => v.listed && Number(v.capacity) >= Number(e.maxTickets) && (!city || String((v.address as Row).city).toLowerCase() === city))
+        .filter((v) => takenDays(db, v.id, first, last, e.bookingId).length === 0)
+        .map((v) => ({ placeId: v.id, name: v.name, city: (v.address as Row).city, capacity: v.capacity, rating: aggregate(venueReviews(db, v.id)).average })));
     }
-    return problem(404, 'Not Found', 'try GET /me/events');
+    if (seg.length === 3 && sub === 'place' && method === 'PUT') {
+      const wrong = inState('DRAFT');
+      if (wrong) return wrong;
+      const v = db.venues.find((x) => x.id === body.placeId);
+      if (!v) return g2Problem(422, 'unknown-place', 'Invalid request', 'No such place');
+      if (Number(v.capacity) < Number(e.maxTickets)) return g2Problem(409, 'capacity-exceeded', 'Conflict', `${v.name} holds ${v.capacity} people`);
+      const [firstDay, lastDay] = daysOf(e.startDateTime, e.endDateTime);
+      const booking = requestBooking(db, { eventId: e.eventId, promoterId: caller.id, venueId: v.id, firstDay, lastDay }, e.bookingId ?? undefined);
+      if (booking instanceof Response) return booking;
+      Object.assign(e, { placeId: v.id, placeName: v.name, city: (v.address as Row).city, bookingId: booking.id });
+      chargeFor(e, booking);
+      save(db);
+      return json(200, { eventId: e.eventId, placeId: v.id, reservationId: booking.id, placeName: v.name, city: e.city });
+    }
+    if (seg.length === 3 && sub === 'publish' && method === 'POST') {
+      const wrong = inState('DRAFT');
+      if (wrong) return wrong;
+      if (!e.placeId) return g2Problem(409, 'place-required', 'Conflict', 'Book a place before publishing');
+      if (started(e)) return g2Problem(409, 'start-in-past', 'Conflict', 'The event has already started');
+      if (capacityOf(e) < Number(e.maxTickets)) return g2Problem(409, 'capacity-exceeded', 'Conflict', `${e.placeName} holds ${capacityOf(e)} people`);
+      e.status = 'PUBLISHED';
+      save(db);
+      return noContent();
+    }
+    if (seg.length === 3 && sub === 'postpone' && method === 'POST') {
+      const wrong = inState('PUBLISHED');
+      if (wrong) return wrong;
+      const start = parseTime(body.newStartDateTime);
+      const end = parseTime(body.newEndDateTime);
+      const errors: Row[] = [];
+      checkTimes(start, end, ['newStartDateTime', 'newEndDateTime'], errors);
+      if (errors.length) return g2Invalid(errors);
+      const [firstDay, lastDay] = daysOf(start, end);
+      const [oldFirst, oldLast] = daysOf(e.startDateTime, e.endDateTime);
+      let booking: Row | null = null;
+      if (firstDay !== oldFirst || lastDay !== oldLast) {
+        const b = requestBooking(db, { eventId: e.eventId, promoterId: e.promoterId, venueId: e.placeId, firstDay, lastDay }, e.bookingId);
+        if (b instanceof Response) return b;
+        booking = b;
+        e.bookingId = b.id;
+      }
+      Object.assign(e, { startDateTime: start, endDateTime: end });
+      if (booking) chargeFor(e, booking);
+      // Tickets and reservations (earlier G3 shape) carry the start time.
+      for (const t of db.tickets) if (t.event_id === e.eventId) t.starts_at = start;
+      for (const r of db.reservations) if (r.event_id === e.eventId) r.starts_at = start;
+      save(db);
+      return noContent();
+    }
+    if (seg.length === 3 && sub === 'cancel' && method === 'POST') {
+      const wrong = inState('PUBLISHED');
+      if (wrong) return wrong;
+      if (!isStr(body.reason, 500)) return g2Invalid([{ path: 'reason', message: 'must be 1 to 500 characters' }]);
+      releaseBooking(e);
+      e.status = 'CANCELLED';
+      e.cancelReason = String(body.reason).trim();
+      save(db);
+      return noContent();
+    }
+    return problem(405, 'Method Not Allowed', `${method} ${path} is not supported`);
   }
-  if (path === '/promoters' && method === 'GET') {
-    return json(200, db.users.filter((x) => x.roles.includes('promoter')).map((x) => ({
-      promoter_id: x.user_id, name: x.name, events: db.events.filter((e) => e.promoter_id === x.user_id).length,
-    })));
+  if (path === '/me/events' && method === 'GET') {
+    if (!isPromoter) return notPromoterRole();
+    const errors: Row[] = [];
+    const { page, limit } = paging(u.searchParams, errors);
+    const status = u.searchParams.get('status');
+    if (status && !(STATUSES as readonly string[]).includes(status)) errors.push({ path: 'status', message: `must be one of ${STATUSES.join(', ')}` });
+    if (errors.length) return g2Invalid(errors);
+    const rows = db.events
+      .filter((e) => e.promoterId === caller.id && (!status || e.status === status))
+      .sort((a, b) => String(a.startDateTime).localeCompare(String(b.startDateTime)));
+    return json(200, pageOf(rows, page, limit));
+  }
+  if (seg[0] === 'me') return problem(404, 'Not Found', 'try GET /me/events');
+
+  // ---- Promoters (G2's promoter-service.yaml) ----
+  if (seg[0] === 'promoters') {
+    const checkProfile = () => {
+      const errors: Row[] = [];
+      if (typeof body.taxId !== 'string' || !validNif(body.taxId)) errors.push({ path: 'taxId', message: 'must be a valid Portuguese tax ID (NIF)' });
+      if (!isStr(body.contactEmail, 254) || !EMAIL_RE.test(body.contactEmail)) errors.push({ path: 'contactEmail', message: 'must be a valid email' });
+      return errors;
+    };
+    const taxIdOf = () => String(body.taxId).replace(/\s/g, '');
+    if (seg.length === 1 && method === 'POST') {
+      // Any signed-in user may register; creating events still needs the promoter role (G4 grants it).
+      const errors = checkProfile();
+      if (errors.length) return g2Invalid(errors);
+      if (profileOf(caller.id)) return g2Problem(409, 'already-promoter', 'Already a promoter', 'This account is already registered as a promoter');
+      if (db.promoters.some((p) => p.taxId === taxIdOf())) return g2Problem(409, 'tax-id-already-registered', 'Tax ID already registered', 'Another promoter has this tax ID');
+      const p: Row = { promoterId: caller.id, taxId: taxIdOf(), contactEmail: String(body.contactEmail).trim() };
+      db.promoters.push(p);
+      save(db);
+      return json(201, p, { location: `/promoters/${caller.id}` });
+    }
+    if (seg.length === 2 && seg[1] === 'me' && method === 'PUT') {
+      const p = profileOf(caller.id);
+      if (!p) return g2Problem(403, 'not-a-promoter', 'Not a promoter', 'Register with POST /promoters first');
+      const errors = checkProfile();
+      if (errors.length) return g2Invalid(errors);
+      if (db.promoters.some((x) => x !== p && x.taxId === taxIdOf())) return g2Problem(409, 'tax-id-already-registered', 'Tax ID already registered', 'Another promoter has this tax ID');
+      Object.assign(p, { taxId: taxIdOf(), contactEmail: String(body.contactEmail).trim() });
+      save(db);
+      return json(200, p);
+    }
+    if (seg.length === 2 && seg[1] !== 'me' && method === 'GET') {
+      const p = profileOf(seg[1]);
+      return p ? json(200, { contactEmail: p.contactEmail }) : g2Problem(404, 'promoter-not-found', 'Promoter not found');
+    }
+    return problem(405, 'Method Not Allowed', `${method} ${path} is not supported`);
   }
 
-  // ---- Ticketing (G3) ----
-  if (path === '/reservations' && method === 'GET') return json(200, db.reservations.filter((r) => r.user_id === caller.id));
-  if (path === '/reservations' && method === 'POST') {
-    // Body: { event_id, quantity, section }. "section" picks one of the event's ticket_prices (theatres
-    // have several); it can be left out when there is only one.
-    const b = body as Row;
-    const e = db.events.find((x) => x.event_id === b.event_id);
-    if (!e) return problem(404, 'Not Found', 'event not found');
-    const qty = Math.max(1, Math.min(10, Number(b.quantity) || 1));
-    if (e.status === 'cancelled') return problem(409, 'Conflict', 'event was cancelled');
-    if (concluded(e)) return problem(409, 'Conflict', 'the event has already taken place');
-    const tps = e.ticket_prices as TicketPrice[];
-    const tp = b.section === undefined && tps.length === 1 ? tps[0] : tps.find((p) => p.section === b.section);
-    if (!tp) return problem(400, 'Bad Request', `section must be one of: ${tps.map((p) => p.section).join(', ')}`);
-    if (tp.left < qty) return problem(409, 'Conflict', `only ${tp.left} ticket(s) left in ${tp.section}`);
-    tp.left -= qty;
-    syncTickets(e);
-    const total = qty * tp.price;
-    const r: Row = {
-      reservation_id: uuid(), event_id: e.event_id, event_title: e.title, starts_at: e.starts_at, section: tp.section,
-      quantity: qty, total, currency: 'EUR', status: 'confirmed', created_at: new Date().toISOString(), user_id: caller.id,
+  // ---- Ticketing (G3), as in G3's ticketing openapi.json ----
+  // G3 copies each event when G2 publishes it. The promoter sets its ticket types and prices; sales open
+  // with the first type and close when the event is cancelled or completed. A reservation holds tickets
+  // for 10 minutes while the attendee pays. The demo also issues the tickets and a due invoice at once,
+  // in the earlier G3 proposal's shape, which the wallet and billing pages still read.
+  const salesStatus = (e: Row) =>
+    e.status === 'CANCELLED' ? 'CANCELLED' : concluded(e) ? 'COMPLETED' : typesOf(db, e.eventId).length ? 'OPEN' : 'NOT_OPEN';
+  const g3Event = (id: unknown) => db.events.find((x) => x.eventId === id && x.status !== 'DRAFT');
+  const unknownEvent = () => typedProblem(404, 'unknown-event', 'Unknown event', 'Ticketing has no such published event');
+  const salesOf = (e: Row) => {
+    const types = typesOf(db, e.eventId);
+    return {
+      eventId: e.eventId, salesStatus: salesStatus(e), maxTickets: e.maxTickets, taken: types.reduce((n, t) => n + takenOf(t), 0),
+      ticketTypes: types.map((t) => ({
+        ticketTypeId: t.ticketTypeId, name: t.name, price: toAmount(Number(t.price)), quantity: t.quantity,
+        sold: t.sold, returned: t.returned, held: t.held, available: availableOf(t),
+      })),
     };
-    db.reservations.push(r);
-    for (let i = 0; i < qty; i++) {
-      db.tickets.push({
-        ticket_id: uuid(), reservation_id: r.reservation_id, event_id: e.event_id, event_title: e.title, starts_at: e.starts_at,
-        section: tp.section, price: tp.price, currency: 'EUR', seat: `${tp.section.slice(0, 2).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
-        status: 'valid', user_id: caller.id,
+  };
+  if (seg[0] === 'ticketing') {
+    if (seg[1] !== 'events' || seg.length !== 4) return problem(404, 'Not Found', 'no such route');
+    const e = g3Event(seg[2]);
+    if (!e) return unknownEvent();
+    if (seg[3] === 'availability' && method === 'GET') {
+      return json(200, {
+        eventId: e.eventId, title: e.title, salesStatus: salesStatus(e), startDateTime: e.startDateTime, currency: 'EUR',
+        ticketTypes: typesOf(db, e.eventId).map((t) => ({ ticketTypeId: t.ticketTypeId, name: t.name, price: toAmount(Number(t.price)), available: availableOf(t) })),
       });
     }
+    const owner = () => (!has('promoter') ? problem(403, 'Forbidden', 'Requires the promoter role') : e.promoterId !== caller.id ? problem(403, 'Forbidden', 'Only the promoter of this event can do this') : null);
+    if (seg[3] === 'sales' && method === 'GET') return owner() ?? json(200, salesOf(e));
+    if (seg[3] === 'ticket-types' && method === 'PUT') {
+      const denied = owner();
+      if (denied) return denied;
+      const st = salesStatus(e);
+      if (st === 'CANCELLED' || st === 'COMPLETED') return typedProblem(409, 'sales-not-open', 'Sales are not open', `The event is ${st}`);
+      const list = Array.isArray(body.ticketTypes) ? (body.ticketTypes as Row[]) : null;
+      const valid = list && list.every((t) => t && isStr(t.name, 100) && typeof t.price === 'string' && AMOUNT.test(t.price) && Number.isInteger(t.quantity) && (t.quantity as number) >= 1);
+      if (!list || !valid || new Set(list.map((t) => String(t.name))).size !== list.length) {
+        return problem(400, 'Bad Request', 'ticketTypes: a list of { name, price: "25.00", quantity ≥ 1 } with different names');
+      }
+      const total = list.reduce((n, t) => n + Number(t.quantity), 0);
+      if (total > Number(e.maxTickets)) return typedProblem(409, 'over-max-tickets', 'Over the event’s ticket limit', `The ticket types add up to ${total}; the event allows ${e.maxTickets}`);
+      const current = typesOf(db, e.eventId);
+      for (const t of current) {
+        const wanted = list.find((w) => w.name === t.name);
+        if (!wanted && (takenOf(t) > 0 || Number(t.sold) > 0)) return typedProblem(409, 'ticket-type-in-use', 'Ticket type in use', `"${t.name}" has tickets sold or held and cannot be removed`);
+        if (!wanted) continue;
+        if (takenOf(t) > Number(wanted.quantity)) return typedProblem(409, 'ticket-type-in-use', 'Ticket type in use', `"${t.name}" cannot go below its ${takenOf(t)} tickets sold or held`);
+        if (Number(wanted.price) !== Number(t.price) && (Number(t.sold) > 0 || Number(t.held) > 0)) return typedProblem(409, 'ticket-type-in-use', 'Ticket type in use', `"${t.name}" has tickets sold or held, so its price cannot change`);
+      }
+      const next = list.map((w) => {
+        const t = current.find((c) => c.name === w.name);
+        return t ? { ...t, price: Number(w.price), quantity: w.quantity } : { ticketTypeId: uuid(), eventId: e.eventId, name: String(w.name).trim(), price: Number(w.price), quantity: w.quantity, sold: 0, returned: 0, held: 0 };
+      });
+      db.ticketTypes = db.ticketTypes.filter((t) => t.eventId !== e.eventId).concat(next);
+      save(db);
+      return json(200, salesOf(e));
+    }
+    return problem(405, 'Method Not Allowed', `${method} ${path} is not supported`);
+  }
+  if (path === '/reservations' && method === 'GET') return json(200, db.reservations.filter((r) => r.user_id === caller.id));
+  if (path === '/reservations' && method === 'POST') {
+    // Body: { eventId, items: [{ ticketTypeId, quantity }] }. Answers G3's Reservation (HELD for 10 minutes).
+    const items = Array.isArray(body.items) ? (body.items as Row[]) : null;
+    if (typeof body.eventId !== 'string' || !items || !items.length || items.some((i) => !i || typeof i.ticketTypeId !== 'string' || !Number.isInteger(i.quantity) || (i.quantity as number) < 1 || (i.quantity as number) > 10)) {
+      return typedProblem(422, 'validation-error', 'Invalid reservation', 'eventId and items: [{ ticketTypeId, quantity 1–10 }]');
+    }
+    const e = g3Event(body.eventId);
+    if (!e) return unknownEvent();
+    const st = salesStatus(e);
+    if (st !== 'OPEN' || started(e)) return typedProblem(409, 'sales-not-open', 'Sales are not open', `The event is ${started(e) && st === 'OPEN' ? 'under way' : st}`);
+    const lines = items.map((i) => ({ item: i, type: typesOf(db, e.eventId).find((t) => t.ticketTypeId === i.ticketTypeId) }));
+    const unknown = lines.find((l) => !l.type);
+    if (unknown) return typedProblem(422, 'validation-error', 'Invalid reservation', `No ticket type ${unknown.item.ticketTypeId} for this event`);
+    const short = lines.find((l) => availableOf(l.type!) < Number(l.item.quantity));
+    if (short) return typedProblem(409, 'not-enough-tickets', 'Not enough tickets', `Only ${availableOf(short.type!)} "${short.type!.name}" ticket(s) left`);
+    const now = new Date();
+    const reservationId = uuid();
+    const ticketIds: string[] = [];
+    let total = 0;
+    for (const { item, type } of lines) {
+      const t = type!;
+      const qty = Number(item.quantity);
+      const price = Number(t.price);
+      t.sold = Number(t.sold) + qty;
+      total += qty * price;
+      for (let i = 0; i < qty; i++) {
+        const ticket_id = uuid();
+        ticketIds.push(ticket_id);
+        db.tickets.push({
+          ticket_id, reservation_id: reservationId, event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime,
+          section: t.name, price, currency: 'EUR', seat: `${String(t.name).slice(0, 2).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
+          status: 'valid', user_id: caller.id,
+        });
+      }
+    }
+    const qty = lines.reduce((n, l) => n + Number(l.item.quantity), 0);
+    const names = lines.map((l) => l.type!.name).join(', ');
+    db.reservations.push({
+      reservation_id: reservationId, event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime, section: names,
+      quantity: qty, total, currency: 'EUR', status: 'confirmed', created_at: now.toISOString(), user_id: caller.id,
+    });
     db.invoices.push({
-      invoice_id: uuid(), reservation_id: r.reservation_id, description: `${qty} × ${e.title} (${tp.section})`,
-      amount: total, currency: 'EUR', status: 'due', issued_at: new Date().toISOString(), user_id: caller.id,
+      invoice_id: uuid(), reservation_id: reservationId, description: `${qty} × ${e.title} (${names})`,
+      amount: total, currency: 'EUR', status: 'due', issued_at: now.toISOString(), user_id: caller.id,
     });
     save(db);
-    return json(201, r);
+    return json(201, {
+      reservationId, eventId: e.eventId, status: 'HELD', expiresAt: new Date(now.getTime() + 10 * 60e3).toISOString(),
+      items: lines.map(({ item, type }) => ({ ticketTypeId: type!.ticketTypeId, quantity: item.quantity, unitPrice: toAmount(Number(type!.price)) })),
+      total: toAmount(total), currency: 'EUR', ticketIds,
+    }, { location: `/reservations/${reservationId}` });
   }
   if (path === '/tickets' && method === 'GET') return json(200, db.tickets.filter((t) => t.user_id === caller.id));
   // Return a ticket: POST /tickets/{id}/return. Allowed until the event starts (or any time if it was
-  // cancelled). The seat goes back on sale and the price is refunded: G3 Billing refunds the payment, or
+  // cancelled). The ticket goes back on sale and the price is refunded: G3 Billing refunds the payment, or
   // lowers the invoice if it was not paid yet.
   if (seg[0] === 'tickets' && seg.length === 3 && seg[2] === 'return' && method === 'POST') {
     const t = db.tickets.find((x) => x.ticket_id === seg[1] && x.user_id === caller.id);
     if (!t) return problem(404, 'Not Found', 'ticket not found');
     if (t.status !== 'valid') return problem(409, 'Conflict', `the ticket is already ${t.status}`);
-    const e = db.events.find((x) => x.event_id === t.event_id);
-    if (e && e.status !== 'cancelled' && concluded(e)) return problem(409, 'Conflict', 'the event has already taken place');
+    const e = db.events.find((x) => x.eventId === t.event_id);
+    if (e && e.status !== 'CANCELLED' && started(e)) return problem(409, 'Conflict', 'the event has already started');
     t.status = 'returned';
     t.returned_at = new Date().toISOString();
-    if (e && e.status !== 'cancelled') {
-      const tp = (e.ticket_prices as TicketPrice[]).find((p) => p.section === t.section);
-      if (tp) tp.left += 1;
-      syncTickets(e);
+    if (e && e.status !== 'CANCELLED') {
+      const tt = typesOf(db, e.eventId).find((x) => x.name === t.section);
+      if (tt) tt.returned = Number(tt.returned) + 1;
     }
     const amount = Number(t.price) || 0;
     const inv = db.invoices.find((i) => i.reservation_id === t.reservation_id);
@@ -851,7 +1098,6 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     save(db);
     return json(200, { ticket: t, refund });
   }
-  if (seg[0] === 'ticketing') return problem(404, 'Not Found', 'no such route');
 
   // ---- Billing (G3) ----
   if (path === '/invoices' && method === 'GET') return json(200, db.invoices.filter((i) => i.user_id === caller.id));
@@ -984,10 +1230,12 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
         const reason = u.searchParams.get('reason') ?? '';
         if (reason.length > 500) return problem(400, 'Bad Request', 'reason must be at most 500 characters');
         db.bookings = db.bookings.filter((x) => x !== b);
-        const e = db.events.find((x) => x.event_id === b.eventId);
-        if (e && e.status !== 'cancelled') {
-          e.status = 'cancelled';
-          e.cancellation_reason = `The venue cancelled the booking${reason.trim() ? `: ${reason.trim()}` : ''}`;
+        const e = db.events.find((x) => x.eventId === b.eventId);
+        if (e && (e.status === 'PUBLISHED' || e.status === 'DRAFT')) {
+          // A draft just loses its place; a published event is cancelled.
+          if (e.status === 'DRAFT') Object.assign(e, { placeId: null, placeName: null, city: null, bookingId: null });
+          else e.status = 'CANCELLED';
+          e.cancelReason = `The venue cancelled the booking${reason.trim() ? `: ${reason.trim()}` : ''}`;
         }
         const ch = db.venueCharges.find((c) => c.booking_id === b.id && c.status === 'pending');
         if (ch) ch.status = 'void';
@@ -1060,17 +1308,17 @@ function g1Reviews(db: Db, req: Request, method: string, seg: string[], q: URLSe
     if (body.target !== 'EVENT' && body.target !== 'VENUE') return bad('target must be EVENT or VENUE');
     if (!validRating(body.rating)) return bad('rating must be an integer from 1 to 5');
     if (!validContent(body.content)) return bad('content must be at most 2000 characters');
-    const e = db.events.find((x) => x.event_id === body.eventId);
-    if (e?.status === 'cancelled') return g1Problem(422, 'EVENT_CANCELLED', 'Event cancelled');
+    const e = db.events.find((x) => x.eventId === body.eventId);
+    if (e?.status === 'CANCELLED') return g1Problem(422, 'EVENT_CANCELLED', 'Event cancelled');
     if (!e || !concluded(e)) return g1Problem(422, 'EVENT_NOT_ENDED', 'Event not ended');
-    if (db.reviews.some((r) => r.eventId === e.event_id && r.target === body.target && r.userId === caller.id)) {
+    if (db.reviews.some((r) => r.eventId === e.eventId && r.target === body.target && r.userId === caller.id)) {
       return g1Problem(409, 'ALREADY_REVIEWED', 'Already reviewed');
     }
-    const attended = db.tickets.some((t) => t.user_id === caller.id && t.event_id === e.event_id && t.status !== 'returned');
+    const attended = db.tickets.some((t) => t.user_id === caller.id && t.event_id === e.eventId && t.status !== 'returned');
     if (!attended) return g1Problem(403, 'NOT_ATTENDEE', 'Not an attendee');
     const r: Row = {
-      reviewId: uuid(), eventId: e.event_id, target: body.target,
-      venueId: body.target === 'VENUE' ? ((e.venue as Row | null)?.venue_id ?? null) : null,
+      reviewId: uuid(), eventId: e.eventId, target: body.target,
+      venueId: body.target === 'VENUE' ? (e.placeId ?? null) : null,
       userId: caller.id, rating: body.rating, content: (body.content as string | null | undefined) ?? null,
       createdAt: new Date().toISOString(), updatedAt: null,
     };

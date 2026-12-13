@@ -3,8 +3,8 @@ import { Link, useNavigate } from 'react-router';
 import { ArrowRight, Building2, CalendarDays, CalendarPlus, CreditCard, ScrollText, Sparkles, Star, Store, Ticket, UserCog } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { IS_MOCK } from '../lib/config';
-import { normalizeEvent, isCancelled, type EventView } from '../lib/events';
-import { asList, useApi } from '../lib/useApi';
+import type { G2Event, Page } from '../lib/events';
+import { useApi } from '../lib/useApi';
 import { Callout, Card, ErrorState, RoleBadge, Skeleton } from '../components/ui';
 import { EventCard } from './EventsPage';
 
@@ -34,17 +34,17 @@ function greeting() {
 
 export function HomePage() {
   const { user, roles, hasRole } = useAuth();
-  const events = useApi<unknown>('/events');
+  // G2 search lists PUBLISHED events only; "from" keeps it to what has not started yet.
+  const [from] = useState(() => new Date().toISOString());
+  const events = useApi<Page<G2Event>>(`/events?from=${encodeURIComponent(from)}&page=1&limit=12`);
   const navigate = useNavigate();
-  const [now] = useState(() => Date.now());
   const upcoming = useMemo(
     () =>
-      (asList(events.data) ?? [])
-        .map(normalizeEvent)
-        .filter((e: EventView) => !isCancelled(e) && (!e.start || new Date(e.start).getTime() > now))
-        .sort((a, b) => String(a.start).localeCompare(String(b.start)))
+      (Array.isArray(events.data?.items) ? events.data.items : [])
+        .slice()
+        .sort((a, b) => a.startDateTime.localeCompare(b.startDateTime))
         .slice(0, 3),
-    [events.data, now],
+    [events.data],
   );
   const firstName = user?.name.split(/\s+/)[0];
   const actions = ACTIONS.filter((a) => !a.roles || hasRole(...a.roles));
@@ -112,8 +112,8 @@ export function HomePage() {
           <Card className="p-8 text-center text-sm text-ink-500">Nothing scheduled yet.</Card>
         ) : (
           <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-            {upcoming.map((e, i) => (
-              <EventCard key={e.id ?? i} event={e} onOpen={() => navigate(e.id ? `/events?event=${encodeURIComponent(e.id)}` : '/events')} />
+            {upcoming.map((e) => (
+              <EventCard key={e.eventId} event={e} onOpen={() => navigate(`/events?event=${encodeURIComponent(e.eventId)}`)} />
             ))}
           </div>
         )}

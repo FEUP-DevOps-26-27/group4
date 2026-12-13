@@ -314,9 +314,3 @@ export function ReviewForm({ eventId, hasVenue, onDone }: { eventId: string; has
     </div>
   );
 }
-
-/** "4.2 · 3 reviews" when the row has a rating (and maybe a count), otherwise "Reviews". */
-export const ratingLabel = (row: Record<string, unknown>) =>
-  typeof row.rating === 'number'
-    ? `${row.rating.toFixed(1)}${row.review_count !== undefined ? ` · ${Number(row.review_count) || 0} review${Number(row.review_count) === 1 ? '' : 's'}` : ''}`
-    : 'Reviews';

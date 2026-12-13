@@ -19,7 +19,8 @@ interface Entry {
 }
 
 const EXAMPLES: { label: string; method: Method; path: string; body?: unknown; auth?: boolean }[] = [
-  { label: 'List events (public)', method: 'GET', path: '/events', auth: false },
+  { label: 'Search events (public)', method: 'GET', path: '/events?category=MUSIC&page=1&limit=5', auth: false },
+  { label: 'My events (promoter)', method: 'GET', path: '/me/events?status=DRAFT' },
   { label: 'OIDC discovery', method: 'GET', path: '/.well-known/openid-configuration', auth: false },
   { label: 'My profile', method: 'GET', path: '/users/{me}' },
   { label: 'Rename myself', method: 'PATCH', path: '/users/{me}', body: { name: 'New Name' } },
