@@ -9,7 +9,8 @@ import { Button, Card, EmptyState, Spinner } from './components/ui';
 import { AuthPage } from './pages/AuthPage';
 import { HomePage } from './pages/HomePage';
 import { EventsPage } from './pages/EventsPage';
-import { BillingPage, EventStudioPage, ReviewsPage, TicketsPage, VenuesPage } from './pages/DomainPages';
+import { BillingPage, EventStudioPage, ReviewsPage, TicketsPage } from './pages/DomainPages';
+import { MyVenuesPage, VenuesPage } from './pages/VenuesPages';
 import { ProfilePage } from './pages/ProfilePage';
 import { AdminUsersPage } from './pages/AdminPage';
 import { ActivityPage } from './pages/ActivityPage';
@@ -90,6 +91,7 @@ export default function App() {
               <Route path="studio" element={<RequireAuth roles={['promoter']}><EventStudioPage /></RequireAuth>} />
               <Route path="promoter" element={<Navigate to="/studio" replace />} />
               <Route path="venues" element={<RequireAuth roles={['promoter', 'venue-manager', 'admin']}><VenuesPage /></RequireAuth>} />
+              <Route path="my-venues" element={<RequireAuth roles={['venue-manager']}><MyVenuesPage /></RequireAuth>} />
               {/* Admin area. The pages only hide what you cannot use: the Users service and the other
                   services enforce every rule themselves. */}
               <Route path="admin" element={<Navigate to="/admin/users" replace />} />
