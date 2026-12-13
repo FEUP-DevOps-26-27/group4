@@ -15,7 +15,7 @@ export const GATEWAY_DOMAINS: GatewayDomain[] = [
   { prefix: '/.well-known/openid-configuration', owner: 'G4', service: 'Users', access: 'public' },
   { prefix: '/.well-known/jwks.json', owner: 'G4', service: 'Users', access: 'public' },
   { prefix: '/admin', owner: 'G4', service: 'Users', access: 'jwt', note: 'Admins only (GET, PATCH)' },
-  { prefix: '/events', owner: 'G2', service: 'Events', access: 'public', note: 'GET /events and GET /events/{id} are public; the rest needs a JWT' },
+  { prefix: '/events', owner: 'G2', service: 'Events', access: 'public', note: 'Every GET is public at the Gateway (G2 checks the token on owner-only ones); writes need a JWT' },
   { prefix: '/promoters', owner: 'G2', service: 'Events', access: 'jwt' },
   { prefix: '/me', owner: 'G2', service: 'Events', access: 'jwt' },
   { prefix: '/reviews', owner: 'G1', service: 'Reviews', access: 'public', note: 'GET is public; writes need a JWT' },

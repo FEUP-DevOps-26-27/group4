@@ -211,10 +211,12 @@ export class DcnStack extends cdk.Stack {
     // (GET /events/{eventId}) from G2, and reviews and ratings (G1 answers GET without a token). There the
     // secured route leaves GET out and a public GET route takes it. The token, if the browser sends one,
     // still reaches the service (G2 shows a DRAFT to its owner only).
-    // "item" is one path segment only: GET /events/{eventId}/places and the other deeper G2 routes keep
-    // the token check, through GET /events/{proxy+}, which API Gateway matches after the more specific route.
-    const publicReads: Record<string, { root?: boolean; item?: boolean; proxy?: boolean }> = {
-      events: { root: true, item: true },
+    // For events the public GET is the whole /events/{proxy+}: API Gateway refuses /events/{id} next to
+    // /events/{proxy+} (two different variables on one level, 409 on deploy). So deeper GETs such as
+    // GET /events/{id}/places pass the Gateway without a token check, and G2 checks the token itself
+    // there (it verifies every token; those routes are owner-only). Writes keep the JWT authorizer.
+    const publicReads: Record<string, { root?: boolean; proxy?: boolean }> = {
+      events: { root: true, proxy: true },
       reviews: { root: true, proxy: true },
       ratings: { root: true, proxy: true },
     };
@@ -228,10 +230,6 @@ export class DcnStack extends cdk.Stack {
           new integ.HttpUrlIntegration(`${p}-proxy-token`, `${base}/${p}/{proxy}`, { parameterMapping: strip() }), true);
         if (open.root) {
           route(GET, `/${p}`, new integ.HttpUrlIntegration(`${p}-public`, `${base}/${p}`, { parameterMapping: strip() }), false);
-        }
-        if (open.item) {
-          route(GET, `/${p}/{id}`,
-            new integ.HttpUrlIntegration(`${p}-item-public`, `${base}/${p}/{id}`, { parameterMapping: strip() }), false);
         }
         if (open.proxy) {
           route(GET, `/${p}/{proxy+}`,
