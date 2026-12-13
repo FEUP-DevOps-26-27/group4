@@ -6,6 +6,8 @@
 const http = require('http');
 const https = require('https');
 const { createRemoteJWKSet, jwtVerify } = require('jose');
+const { randomUUID } = require('node:crypto');
+const client = require('prom-client');
 
 const env = process.env;
 const PORT = Number(env.PORT || 8080);
@@ -13,6 +15,54 @@ const USERS_URL = env.USERS_URL || 'http://users:3000';
 const ISSUER = env.JWT_ISSUER; // public URL of this gateway, same value the Users service signs with
 const AUDIENCE = env.JWT_AUDIENCE || 'dcn-event-platform';
 if (!ISSUER) throw new Error('JWT_ISSUER is required');
+
+// Resilience: per-upstream timeout and circuit breaker.
+const UPSTREAM_TIMEOUT_MS = Number(env.UPSTREAM_TIMEOUT_MS || 3000);
+const CB_FAILURE_THRESHOLD = Number(env.CB_FAILURE_THRESHOLD || 3);
+const CB_COOLDOWN_MS = Number(env.CB_COOLDOWN_MS || 15000);
+
+// One breaker per upstream key: Map<upKey, { state, failures, openedAt, probing }>.
+// `probing` marks that the single HALF_OPEN probe request is in flight.
+const breakers = new Map();
+function breaker(upKey) {
+  let b = breakers.get(upKey);
+  if (!b) {
+    b = { state: 'CLOSED', failures: 0, openedAt: 0, probing: false };
+    breakers.set(upKey, b);
+  }
+  return b;
+}
+function canRequest(upKey) {
+  const b = breaker(upKey);
+  if (b.state === 'CLOSED') return true;
+  if (b.state === 'OPEN') {
+    if (Date.now() - b.openedAt < CB_COOLDOWN_MS) return false;
+    b.state = 'HALF_OPEN';
+    b.probing = true;
+    return true; // this request is the probe
+  }
+  return false; // HALF_OPEN: the probe is already in flight
+}
+function recordSuccess(upKey) {
+  const b = breaker(upKey);
+  b.state = 'CLOSED';
+  b.failures = 0;
+  b.probing = false;
+}
+function recordFailure(upKey) {
+  const b = breaker(upKey);
+  if (b.state === 'HALF_OPEN') {
+    b.state = 'OPEN';
+    b.openedAt = Date.now();
+    b.probing = false;
+    return;
+  }
+  b.failures += 1;
+  if (b.state === 'CLOSED' && b.failures >= CB_FAILURE_THRESHOLD) {
+    b.state = 'OPEN';
+    b.openedAt = Date.now();
+  }
+}
 
 // Same list as "frontendOrigins" in cdk.json.
 const ALLOWED_ORIGINS = (env.ALLOWED_ORIGINS || '')
@@ -103,9 +153,16 @@ function matchRoute(method, path) {
   return best;
 }
 
+// Structured logs: one JSON object per line on stdout (collected by Promtail and shipped to Loki).
+function logJson(level, fields) {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), level, service: 'gateway', ...fields }));
+}
+
 // API Gateway's own error bodies look like this.
-const reply = (res, status, message) => {
-  res.writeHead(status, { 'content-type': 'application/json', ...corsHeaders(res.req) });
+// The message is also kept on the response so the request's log line can say why the gateway answered.
+const reply = (res, status, message, extraHeaders = {}) => {
+  if (!res.logError) res.logError = message;
+  res.writeHead(status, { 'content-type': 'application/json', ...extraHeaders, ...corsHeaders(res.req) });
   res.end(JSON.stringify({ message }));
 };
 
@@ -121,10 +178,68 @@ async function authorize(req) {
   }
 }
 
+// Observability: Prometheus metrics, scraped from GET /metrics.
+// "route" is the matched route pattern (never the raw path, to keep label cardinality bounded).
+const register = new client.Registry();
+client.collectDefaultMetrics({ register });
+const httpRequestsTotal = new client.Counter({
+  name: 'http_requests_total',
+  help: 'Total number of HTTP requests handled by the gateway',
+  labelNames: ['method', 'route', 'status_code'],
+  registers: [register],
+});
+const httpErrorsTotal = new client.Counter({
+  name: 'http_errors_total',
+  help: 'Total number of gateway responses with status >= 400',
+  labelNames: ['method', 'route', 'status_code'],
+  registers: [register],
+});
+const httpRequestDurationSeconds = new client.Histogram({
+  name: 'http_request_duration_seconds',
+  help: 'Gateway HTTP request latency in seconds',
+  labelNames: ['method', 'route'],
+  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
+  registers: [register],
+});
+
 const server = http.createServer(async (req, res) => {
-  const started = Date.now();
   const url = new URL(req.url, 'http://gateway');
-  res.on('finish', () => console.log(`${req.method} ${url.pathname} -> ${res.statusCode} (${Date.now() - started} ms)`));
+
+  // Before CORS, auth and routing; not counted in the HTTP metrics (the finish listener below is not registered).
+  if (req.method === 'GET' && url.pathname === '/metrics') {
+    try {
+      const body = await register.metrics();
+      res.writeHead(200, { 'content-type': register.contentType });
+      return res.end(body);
+    } catch (e) {
+      console.error(e);
+      res.writeHead(500);
+      return res.end();
+    }
+  }
+
+  // Correlation ID: reuse the caller's if it looks sane, else make one. It is sent to the upstream, returned to
+  // the client (setHeader here covers every response: reply(), preflight and proxied ones) and logged.
+  const incomingId = req.headers['x-correlation-id'];
+  const correlationId = typeof incomingId === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(incomingId)
+    ? incomingId : randomUUID();
+  res.setHeader('x-correlation-id', correlationId);
+
+  const started = Date.now();
+  let routeLabel = 'unmatched'; // set once the request is matched to a route
+  let upstreamKey; // the upstream the route points to, once matched
+  res.on('finish', () => {
+    const durationMs = Date.now() - started;
+    const status = res.statusCode;
+    logJson(status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info', {
+      correlationId, method: req.method, path: url.pathname, upstream: upstreamKey, status, durationMs,
+      error: res.logError, // set when the gateway itself rejected the request or the upstream failed
+    });
+    const labels = { method: req.method, route: routeLabel, status_code: String(res.statusCode) };
+    httpRequestsTotal.inc(labels);
+    if (res.statusCode >= 400) httpErrorsTotal.inc(labels);
+    httpRequestDurationSeconds.observe({ method: req.method, route: routeLabel }, durationMs / 1000);
+  });
   try {
     // CORS preflight is answered by the gateway itself, before routing and auth.
     if (req.method === 'OPTIONS' && req.headers['access-control-request-method']) {
@@ -141,6 +256,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     const route = matchRoute(req.method, url.pathname);
+    routeLabel = route ? route[1] : 'unmatched';
+    if (route) upstreamKey = route[2];
     if (!route) return reply(res, 404, 'Not Found');
     const [routeMethod, routePath, upKey, secured] = route;
     if (!takeToken(`${routeMethod} ${routePath}`)) return reply(res, 429, 'Too Many Requests');
@@ -150,6 +267,7 @@ const server = http.createServer(async (req, res) => {
     delete headers['x-user-roles'];
     delete headers['x-service-name'];
     delete headers.host;
+    headers['x-correlation-id'] = correlationId;
     // The Users service reads the client IP from here (per-IP signup limit); never trust the client's value.
     headers['x-forwarded-for'] = req.socket.remoteAddress || '';
 
@@ -166,20 +284,42 @@ const server = http.createServer(async (req, res) => {
     const base = upstream[upKey];
     if (!base) return reply(res, 503, `Service "${upKey}" is not running locally: start it with ${UPSTREAM_ENV[upKey]} set to its URL`);
 
+    if (!canRequest(upKey)) {
+      return reply(res, 503, 'Circuit breaker open for upstream', { 'x-circuit-breaker': 'OPEN' });
+    }
+
     // Like API Gateway: the base URL's own path is kept (base https://host/g5 + /venues/42 = https://host/g5/venues/42).
     const target = new URL(base.replace(/\/+$/, '') + url.pathname + url.search);
     const client = target.protocol === 'https:' ? https : http;
-    const upReq = client.request(target, { method: req.method, headers }, (upRes) => {
+    // Each proxied request reports to the breaker exactly once (success or failure).
+    let settled = false;
+    let timedOut = false;
+    const settle = (failed) => {
+      if (settled) return;
+      settled = true;
+      if (failed) recordFailure(upKey); else recordSuccess(upKey);
+    };
+    const upReq = client.request(target, { method: req.method, headers, timeout: UPSTREAM_TIMEOUT_MS }, (upRes) => {
+      settle(upRes.statusCode >= 500);
+      if (upRes.statusCode >= 500) res.logError = `upstream responded ${upRes.statusCode}`;
       const outHeaders = Object.fromEntries(
-        Object.entries(upRes.headers).filter(([k]) => !k.startsWith('access-control-')),
+        Object.entries(upRes.headers).filter(([k]) => !k.startsWith('access-control-') && k !== 'x-correlation-id'),
       );
       res.writeHead(upRes.statusCode, { ...outHeaders, ...corsHeaders(req) });
       upRes.pipe(res);
     });
+    upReq.on('timeout', () => {
+      timedOut = true;
+      upReq.destroy(new Error('Upstream timeout'));
+    });
     upReq.on('error', (e) => {
       console.error(`Upstream ${upKey} error: ${e.message}`);
-      if (!res.headersSent) reply(res, 503, 'Service Unavailable');
-      else res.destroy();
+      settle(true);
+      res.logError = timedOut ? 'Upstream timeout' : e.message;
+      if (!res.headersSent) {
+        if (timedOut) reply(res, 504, 'Gateway Timeout');
+        else reply(res, 503, 'Service Unavailable');
+      } else res.destroy();
     });
     req.pipe(upReq);
   } catch (e) {
