@@ -24,7 +24,7 @@ const EXAMPLES: { label: string; method: Method; path: string; body?: unknown; a
   { label: 'OIDC discovery', method: 'GET', path: '/.well-known/openid-configuration', auth: false },
   { label: 'My profile', method: 'GET', path: '/users/{me}' },
   { label: 'Rename myself', method: 'PATCH', path: '/users/{me}', body: { name: 'New Name' } },
-  { label: 'My reservations', method: 'GET', path: '/reservations' },
+  { label: 'My tickets', method: 'GET', path: '/tickets/me' },
   { label: 'Blocked route (404)', method: 'GET', path: '/internal/anything' },
 ];
 

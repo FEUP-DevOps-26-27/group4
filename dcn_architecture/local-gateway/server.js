@@ -250,7 +250,7 @@ const server = http.createServer(async (req, res) => {
       if (cors['access-control-allow-origin']) {
         Object.assign(cors, {
           'access-control-allow-methods': 'DELETE,GET,HEAD,OPTIONS,PATCH,POST,PUT',
-          'access-control-allow-headers': 'authorization,content-type',
+          'access-control-allow-headers': 'authorization,content-type,idempotency-key',
           'access-control-max-age': '3600',
         });
       }

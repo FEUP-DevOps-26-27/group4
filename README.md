@@ -75,8 +75,7 @@ What works against the real backend:
 | Register, login, JWT, profile, admin role changes | G4 (us) | Ready: matches our Users service exactly. |
 | Reviews and ratings | G1 | Ready: follows G1's published API ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), and `cdk.json` points `/reviews` and `/ratings` at G1's live service. Writing a review also needs G3 to be live: G1 asks G3 whether the author had a ticket. |
 | Events, promoter profiles, Event studio | G2 | Ready in code: follows G2's published API ([`event-service.yaml`, `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)). `cdk.json` still points `/events`, `/promoters` and `/me` at a placeholder until G2 sends its address. |
-| Ticket types, prices and reservations | G3 Ticketing | Ready in code: follows G3's ticketing `openapi.json` (availability, sales, ticket types, `POST /reservations`). Not deployed yet. |
-| My tickets, returns, billing | G3 | Not yet: these pages still use our earlier proposal and will change to G3's API next. |
+| Tickets, payments, returns, invoices, venue charges | G3 | Ready in code: follows G3's ticketing and billing `openapi.json` files. Not deployed yet; `cdk.json` points `/reservations`, `/tickets`, `/ticketing`, `/payments`, `/invoices` and `/venue-charges` at placeholders. |
 | Venues | G5 | Follows G5's published API; not deployed yet. |
 
 ## Roles and access
@@ -96,7 +95,7 @@ People who are not signed in are **guests**. Every account has **client**; an ad
 
 ### What promoters do, and what the frontend expects from the other groups
 
-These follow the requirements ("as a promoter…") and the project diagram. Events use **G2's published API** ([`event-service.yaml` and `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)), ticket types **G3's** ticketing `openapi.json`, venue requests **G5's** ([`openapi.yaml`](https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml)) and reviews **G1's** ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), each as it is. The demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them.
+These follow the requirements ("as a promoter…") and the project diagram. Events use **G2's published API** ([`event-service.yaml` and `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)), ticket types and venue charges **G3's** ticketing and billing `openapi.json`, venue requests **G5's** ([`openapi.yaml`](https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml)) and reviews **G1's** ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), each as it is. The demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them.
 
 | Promoter can… | Request | Owner |
 |---|---|---|
@@ -109,7 +108,7 @@ These follow the requirements ("as a promoter…") and the project diagram. Even
 | List their events | `GET /me/events?status=&page=&limit=` → `{ items, total, page, limit }` | G2 |
 | See venues' ratings, and their reviews if asked | `rating` on each place offer and each venue from `GET /venues`; `GET /reviews?venueId=&target=VENUE` and `GET /ratings/venues/{venueId}` | G5, G1 |
 | See ratings and reviews of their ended events | `GET /reviews?eventId=&target=EVENT` and `GET /ratings/events/{eventId}` (G2 also offers `GET /events/{id}/rating`) | G1, G2 |
-| See what they owe for venues | `GET /venue-charges`: promoters get only their own (the booking's `amount`) | G3 Billing |
+| See and pay what they owe for venues | `GET /venue-charges` (promoters get only their own; a rebooking replaces the charge, and what was paid counts as `credit`), then `POST /venue-charges/{id}/payments` `{ paymentToken, billingDetails }` with an `Idempotency-Key` header | G3 Billing |
 
 - **Ticket types belong to G3.** The event only says how many tickets there can be (`maxTickets`); the promoter sets the types (for example a theatre's stalls and balcony) and their prices in G3 once the event is published. A type with tickets sold keeps its price and can't be removed.
 - **Venue ratings come from reviews.** A G1 review rates either the event (`target: EVENT`) or the venue it took place in (`target: VENUE`; G1 learns the venue from the "event completed" message). G5 reads venues' ratings from G1 (`GET /ratings/venues`), and G2 does the same for its events.
@@ -130,13 +129,16 @@ G5 owns these endpoints and checks the `venue-manager` role and ownership (`sub`
 
 ### What clients do, and what the frontend expects
 
-These follow the "as a user…" requirements and the description of places. Browsing and reserving use G2's and G3's published APIs; returns and payments still use our earlier proposal. The demo backend implements all of them.
+These follow the "as a user…" requirements and the description of places, on G2's and G3's published APIs. The demo backend implements all of them.
 
 | Client can… | Request | Owner |
 |---|---|---|
 | Browse and search events, signed in or not | `GET /events?category=&city=&from=&to=&page=&limit=` (published events) and `GET /events/{id}`: public, no token needed | G2 |
-| Reserve tickets, choosing a ticket type where the event has several | `GET /ticketing/events/{id}/availability` → `{ salesStatus, ticketTypes: [{ ticketTypeId, name, price, available }] }`, then `POST /reservations` `{ eventId, items: [{ ticketTypeId, quantity }] }` → a reservation `HELD` for 10 minutes. Paying: `POST /payments` `{ invoice_id }` (earlier proposal, to be moved to G3 Billing's API). | G3 |
-| Return a ticket and be reimbursed | `POST /tickets/{id}/return` → `{ ticket, refund }`. Allowed until the event starts (any time if it was cancelled). The seat goes back on sale. A paid ticket is refunded (a payment with `status: refunded` and a negative `amount`). An unpaid one lowers its invoice instead. | G3 Ticketing, G3 Billing |
+| Reserve tickets, choosing a ticket type where the event has several | `GET /ticketing/events/{id}/availability` → `{ salesStatus, ticketTypes: [{ ticketTypeId, name, price, available }] }`, then `POST /reservations` `{ eventId, items: [{ ticketTypeId, quantity }] }` → a reservation `HELD` for 10 minutes (`DELETE /reservations/{id}` gives it back sooner). | G3 Ticketing |
+| Pay for it | `POST /payments` `{ reservationId, paymentToken, billingDetails: { name, address, taxNumber? } }` with an `Idempotency-Key` header, then poll `GET /reservations/{id}` until `CONFIRMED`: the tickets exist then. G3 uses a test payment provider; a token starting with `tok_decline` is declined, and the checkout offers that as "Simulate a declined card". | G3 Billing, G3 Ticketing |
+| See their tickets | `GET /tickets/me?page=&pageSize=`: each with its event, venue, ticket type and price. After the event G3 marks them `EXPIRED`. | G3 Ticketing |
+| Return a ticket and be reimbursed | `POST /tickets/{id}/return` → 202, up to 48 hours before the event. The ticket goes back on sale and G3 Billing refunds it shortly after, with a credit note. When an event is cancelled, G3 cancels and refunds its tickets itself. | G3 Ticketing, G3 Billing |
+| See invoices and credit notes | `GET /invoices/me`, and each as a PDF with `GET /invoices/{id}` and `Accept: application/pdf` | G3 Billing |
 | Review an ended event and its venue | `POST /reviews` `{ eventId, target: "EVENT" \| "VENUE", rating, content }`: one review per person and target, `rating` 1–5, `content` optional (up to 2000 characters). G1 answers 422 if the event hasn't ended or was cancelled, 409 if you already reviewed it, 403 if you had no ticket. The frontend offers it on the event and from My tickets, on past events. | G1 |
 | Edit or delete their review | `PATCH /reviews/{reviewId}` `{ rating, content }` (the author only), `DELETE /reviews/{reviewId}` (the author, or an admin). From the Reviews page or the event. | G1 |
 | Read reviews and ratings, signed in or not | `GET /reviews?eventId=&venueId=&userId=&target=`, `GET /ratings/events/{id}`, `GET /ratings/venues/{id}`: public, no token needed. | G1 |

@@ -25,10 +25,8 @@ function probes(sub?: string): Probe[] {
     { name: 'Reviews', owner: 'G1 Reviews', path: '/reviews', auth: false },
     { name: 'Venue ratings', owner: 'G1 Reviews', path: '/ratings/venues', auth: false },
     { name: 'Venues', owner: 'G5 Venues', path: '/venues', auth: true },
-    { name: 'Reservations', owner: 'G3 Ticketing', path: '/reservations', auth: true },
-    { name: 'Tickets', owner: 'G3 Ticketing', path: '/tickets', auth: true },
-    { name: 'Payments', owner: 'G3 Billing', path: '/payments', auth: true },
-    { name: 'Invoices', owner: 'G3 Billing', path: '/invoices', auth: true },
+    { name: 'My tickets', owner: 'G3 Ticketing', path: '/tickets/me?pageSize=1', auth: true },
+    { name: 'My invoices', owner: 'G3 Billing', path: '/invoices/me?pageSize=1', auth: true },
   ];
 }
 
