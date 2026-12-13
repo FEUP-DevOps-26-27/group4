@@ -1,6 +1,6 @@
 import { useMemo, useState, type ComponentType } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { ArrowRight, Building2, CalendarDays, CalendarPlus, CreditCard, ScrollText, Sparkles, Star, Ticket, UserCog } from 'lucide-react';
+import { ArrowRight, Building2, CalendarDays, CalendarPlus, CreditCard, ScrollText, Sparkles, Star, Store, Ticket, UserCog } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { IS_MOCK } from '../lib/config';
 import { normalizeEvent, isCancelled, type EventView } from '../lib/events';
@@ -21,7 +21,8 @@ const ACTIONS: Action[] = [
   { to: '/billing', title: 'Billing', text: 'Pay invoices and see receipts.', icon: CreditCard },
   { to: '/reviews', title: 'Reviews', text: 'See what attendees think.', icon: Star },
   { to: '/studio', title: 'Event studio', text: 'Publish and manage your events.', icon: CalendarPlus, roles: ['promoter'] },
-  { to: '/venues', title: 'Venues', text: 'Places for events, with their ratings and reviews.', icon: Building2, roles: ['promoter', 'venue-manager', 'admin'] },
+  { to: '/venues', title: 'Venues', text: 'Venues for events, with their ratings and reviews.', icon: Building2, roles: ['promoter', 'venue-manager', 'admin'] },
+  { to: '/my-venues', title: 'My venues', text: 'Your venues: details, listing and bookings.', icon: Store, roles: ['venue-manager'] },
   { to: '/admin/users', title: 'Users', text: 'Find accounts, grant roles, suspend.', icon: UserCog, roles: ['admin'] },
   { to: '/admin/activity', title: 'Activity log', text: 'Sign-ins, failed attempts and admin actions.', icon: ScrollText, roles: ['admin'] },
 ];

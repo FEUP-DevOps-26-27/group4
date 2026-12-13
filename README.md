@@ -83,29 +83,43 @@ People who are not signed in are **guests**. Every account has **client**; an ad
 |---|---|---|---|---|---|
 | Browse events, sign up, sign in | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Own profile, buy and return tickets, billing, review events you attended | | ✓ | ✓ | ✓ | ✓ |
-| Event studio: request places, publish, postpone and cancel own events, see their ratings and reviews | | | ✓ | | |
-| Venues: browse places with their ratings, and their reviews on request | | | ✓ | ✓ | ✓ |
-| Venues: add their own places, with seating sections for theatres (G5 checks the `venue-manager` role) | | | | ✓ | |
-| Venue charges: what you owe for the rooms you booked (admins see all) | | | ✓ | | ✓ |
+| Event studio: find venues, publish, postpone and cancel own events, see their ratings and reviews | | | ✓ | | |
+| Venues: search listed venues, with their ratings and, on request, their reviews | | | ✓ | ✓ | ✓ |
+| My venues: submit, edit, unlist/relist and remove own venues; see and cancel their bookings | | | | ✓ | |
+| Venue charges: what you owe for the venues you booked (admins see all) | | | ✓ | | ✓ |
 | Users: search accounts, grant promoter/venue-manager/admin, suspend | | | | | ✓ |
 | Activity log, system status, API console | | | | | ✓ |
 
 ### What promoters do, and what the frontend expects from the other groups
 
-These follow the requirements ("as a promoter…") and the project diagram. The services belong to G1, G2, G3 and G5, so the formats below are **proposals**: the demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them, and we will adapt the frontend if a group chooses differently.
+These follow the requirements ("as a promoter…") and the project diagram. Venue requests use **G5's published API** ([`openapi.yaml`](https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml)) as it is. The G1, G2 and G3 formats are still **proposals**: the demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them, and we will adapt the frontend if a group chooses differently.
 
 | Promoter can… | Request | Owner |
 |---|---|---|
-| Request a set of places for an event | `POST /me/room-requests` `{ participants, city, date_from, date_to }` → `{ request_id, places: [{ venue_id, name, city, kind, rooms, capacity, cost_per_day, rating, review_count, available_dates }] }`. G2 forwards it to G5 (the diagram's `Room_request`). | G2 → G5 |
-| Publish the event on one of those places | `POST /events` `{ title, category, description, venue_id, starts_at, participants, room_request_id }`, plus `price_from`, or `ticket_prices: [{ section, price }]` for a place with seating sections. 409 if the place is taken that day. | G2 |
-| See places' ratings, and their reviews if asked | `GET /venues` (each place with `rating` and `review_count`), `GET /reviews?venue_id=` | G5, G1 |
+| Find venues for an event | `GET /venues?city=&minCapacity=&from=&to=&days=` (Listed venues with `days` free days in a row between `from` and `to`), then `GET /venues/{id}/availability?firstDay=&lastDay=` → `{ available, takenDays }` to offer the start days | G5 |
+| Publish the event on one of them | `POST /events` `{ title, category, description, venue_id, starts_at, days, ticket_prices: [{ section, price, seats }] }`. G2 then books the venue with G5 (`POST /bookings`, service to service) and passes on G5's 409 if the days are taken. | G2 → G5 |
+| See venues' ratings, and their reviews if asked | `rating` on each venue from `GET /venues`; `GET /reviews?venue_id=` | G5, G1 |
 | See ratings and reviews of their own events | `GET /me/events` (each event with `rating` and `review_count`), `GET /reviews?event_id=` | G2, G1 |
-| Postpone an event | `PATCH /events/{id}` `{ starts_at }`: same place, a later date. Status becomes `postponed`. 409 if the place is taken. | G2 → G5 |
-| Cancel an event | `DELETE /events/{id}` | G2 |
-| See what they owe for rooms | `GET /venue-charges`: promoters get only their own | G3 Billing |
+| Postpone an event | `PATCH /events/{id}` `{ starts_at }`: same venue, a later date. G2 rebooks with G5 (`POST /bookings` with `replacesBookingId`). Status becomes `postponed`. | G2 → G5 |
+| Cancel an event | `DELETE /events/{id}`; G2 cancels the booking (`DELETE /bookings/{id}`) | G2 → G5 |
+| See what they owe for venues | `GET /venue-charges`: promoters get only their own (the booking's `amount`) | G3 Billing |
 
-- **Venue managers own places.** G5's API gives every venue a `venueManagerId`: a venue manager submits it with `POST /venues` and only they can change, unlist, remove it or manage its bookings. G4 only stores the `venue-manager` role, puts it in the token and lets an admin grant it.
-- **Place ratings come from reviews.** G1 stores the event's place with each review (it learns the place from the "event ended" message), so `GET /reviews?venue_id=` works. G5 can work out a place's `rating` from the reviews' `place_rating` by reading G1's `reviews` exchange, and G2 can do the same for its events from `rating`.
+- **Ticket prices belong to the event.** G5 venues have no seating sections, so the promoter sets the price levels when publishing: one "General admission", or several (for example a theatre's stalls and balcony), each with its seats. The seats add up to at most the venue's capacity.
+- **Place ratings come from reviews.** G1 stores the event's venue with each review (it learns it from the "event ended" message), so `GET /reviews?venue_id=` works. G5 reads a venue's `rating` from G1, and G2 can do the same for its events.
+
+### What venue managers do (G5's API)
+
+G5 owns these endpoints and checks the `venue-manager` role and ownership (`sub` = the venue's `venueManagerId`). Admins have no special rights in Places. G4 only stores the role, puts it in the token and lets an admin grant it.
+
+| Venue manager can… | Request |
+|---|---|
+| Submit a venue | `POST /venues` with every detail: `name`, `address { street, postalCode, city }`, `coordinates { latitude, longitude }`, `capacity`, `area`, `pricePerDay` (`"800.00"`), `type`, `images`, `equipment`, `rooms` |
+| Change its details | `PATCH /venues/{id}` with only the changed details |
+| Unlist or relist it | `POST /venues/{id}/unlist`, `POST /venues/{id}/relist` |
+| Remove it | `DELETE /venues/{id}`: 409 while it has bookings that haven't ended |
+| See its bookings, and cancel one | `GET /venues/{id}/bookings`, `DELETE /venues/{id}/bookings/{bookingId}?reason=` |
+
+- **Finding your own venues.** G5 has no "my venues" request, and its search returns Listed venues only. The My venues page takes the caller's venues from `GET /venues` (`venueManagerId` = their id), and keeps in the browser the ids of venues submitted there, to read Unlisted ones with `GET /venues/{id}`. A search that returns the caller's own venues, Unlisted included, would remove that workaround.
 
 ### What clients do, and what the frontend expects
 
@@ -113,11 +127,10 @@ These follow the "as a user…" requirements and the description of places. They
 
 | Client can… | Request | Owner |
 |---|---|---|
-| Buy a ticket, choosing a section where the place has several prices | `POST /reservations` `{ event_id, quantity, section }`, then pay the invoice with `POST /payments` `{ invoice_id }`. Events list their prices in `ticket_prices: [{ section, price, seats, left }]`. | G3 |
+| Buy a ticket, choosing a price level where the event has several | `POST /reservations` `{ event_id, quantity, section }`, then pay the invoice with `POST /payments` `{ invoice_id }`. Events list their prices in `ticket_prices: [{ section, price, seats, left }]`. | G3 |
 | Return a ticket and be reimbursed | `POST /tickets/{id}/return` → `{ ticket, refund }`. Allowed until the event starts (any time if it was cancelled). The seat goes back on sale. A paid ticket is refunded (a payment with `status: refunded` and a negative `amount`). An unpaid one lowers its invoice instead. | G3 Ticketing, G3 Billing |
 | Review a concluded event and its place | `POST /reviews` `{ event_id, rating, place_rating, comment }`: both ratings 1–5. 409 if the event hasn't taken place yet, or if you already reviewed it. The frontend offers it from My tickets, on past events. | G1 |
 
-- **Places with several ticket prices.** A theatre lists its seating sections, `sections: [{ name, seats }]` (G5). The promoter sets a price for each one when publishing, `ticket_prices: [{ section, price }]` (G2). Places without sections have one price, sent as `price_from`.
 
 - The rules are enforced by the services, not by the frontend: the Users service checks them for `/admin/*` and role changes, and other groups' services must verify the token and check its `roles` claim for theirs (the Gateway sends them no `X-User-*` headers). The frontend only hides what you cannot use.
 - Admin actions check the admin's **current** account in the database, so removing or suspending an admin takes effect at once. Everywhere else, a new role or a removed one applies at the person's next sign-in (tokens last 1 hour).

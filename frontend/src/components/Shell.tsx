@@ -2,7 +2,7 @@ import { useEffect, useState, type ComponentType } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import {
   Activity, Building2, CalendarDays, CreditCard, House, LogIn, LogOut, Megaphone, Menu, ScrollText, Sparkles, Star,
-  Terminal, Ticket, Timer, UserCog, X,
+  Store, Terminal, Ticket, Timer, UserCog, X,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { IS_MOCK } from '../lib/config';
@@ -37,6 +37,12 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     items: [
       { to: '/studio', label: 'Event studio', icon: Megaphone, roles: ['promoter'] },
       { to: '/venues', label: 'Venues', icon: Building2, roles: ['promoter', 'venue-manager', 'admin'] },
+    ],
+  },
+  {
+    title: 'Venue manager',
+    items: [
+      { to: '/my-venues', label: 'My venues', icon: Store, roles: ['venue-manager'] },
     ],
   },
   {
