@@ -146,14 +146,14 @@ services:
   # The broker service is in local-broker/compose.yaml (included above).
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.13.3
     ports:
       - "9090:9090"
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.3.2
     ports:
       - "3001:3000"
     environment:
