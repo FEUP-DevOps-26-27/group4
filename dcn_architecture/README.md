@@ -203,7 +203,7 @@ What remains possible: a server that is not a browser can still call login and u
 | `GET /users` (`?email=`) | Users | Public at gateway, protected by `X-Service-Key` inside the app |
 | `GET /.well-known/openid-configuration`, `GET /.well-known/jwks.json` | Users | Public |
 | `/users/{proxy+}` | Users | JWT |
-| `GET /events`, `GET /events/{eventId}` | G2 | Public (one segment only: `GET /events/{id}/places` and other deeper routes need a JWT) |
+| `GET /events`, `GET /events/*` | G2 | Public at the Gateway (G2 checks the token itself on its owner-only GETs, such as `/events/{id}/places`) |
 | `/events`, `/events/*`, `/promoters/*`, `/me/*` | G2 | JWT |
 | `GET /reviews`, `GET /reviews/*`, `GET /ratings`, `GET /ratings/*` | G1 | Public |
 | `/reviews/*`, `/ratings/*` (other methods) | G1 | JWT |
