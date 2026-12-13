@@ -25,7 +25,7 @@
     "killWebsiteMiBPer5Min": 100,
     "killWebsiteRequestsPer5Min": 2000,
     "g1Url": "https://reviews-service-fhmv.onrender.com/api/v1",
-    "g2Url": "https://g2.example.com",
+    "g2Url": "https://51-21-190-127.sslip.io",
     "g3TicketingUrl": "https://g3-ticketing.example.com",
     "g3BillingUrl": "https://g3-billing.example.com",
     "g5Url": "https://g5.example.com",

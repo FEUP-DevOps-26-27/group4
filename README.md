@@ -74,7 +74,7 @@ What works against the real backend:
 |---|---|---|
 | Register, login, JWT, profile, admin role changes | G4 (us) | Ready: matches our Users service exactly. |
 | Reviews and ratings | G1 | Ready: follows G1's published API ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), and `cdk.json` points `/reviews` and `/ratings` at G1's live service. Writing a review also needs G3 to be live: G1 asks G3 whether the author had a ticket. |
-| Events, promoter profiles, Event studio | G2 | Ready in code: follows G2's published API ([`event-service.yaml`, `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)). `cdk.json` still points `/events`, `/promoters` and `/me` at a placeholder until G2 sends its address. |
+| Events, promoter profiles, Event studio | G2 | Ready: follows G2's published API ([`event-service.yaml`, `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)). `cdk.json` points `/events`, `/promoters` and `/me` at G2's live service (`https://51-21-190-127.sslip.io`). |
 | Tickets, payments, returns, invoices, venue charges | G3 | Ready in code: follows G3's ticketing and billing `openapi.json` files. Not deployed yet; `cdk.json` points `/reservations`, `/tickets`, `/ticketing`, `/payments`, `/invoices` and `/venue-charges` at placeholders. |
 | Venues | G5 | Follows G5's published API; not deployed yet. |
 
