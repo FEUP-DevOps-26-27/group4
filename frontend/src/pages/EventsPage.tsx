@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { CalendarDays, Clock, MapPin, Minus, Plus, Search, SlidersHorizontal, Star, Ticket, X } from 'lucide-react';
 import { api, describeError } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { normalizeEvent, posterFor, isSoldOut, isCancelled, type EventView } from '../lib/events';
+import { normalizeEvent, posterFor, isSoldOut, isCancelled, isConcluded, type EventView } from '../lib/events';
 import { formatDate, formatMoney, formatValue, humanizeKey } from '../lib/format';
 import { useToast } from '../lib/toast';
 import { asList, useApi } from '../lib/useApi';
@@ -185,24 +185,31 @@ function EventDrawer({ event: e, onClose, onChanged }: { event: EventView | null
   const navigate = useNavigate();
   const location = useLocation();
   const [qty, setQty] = useState(1);
+  const [section, setSection] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [reserved, setReserved] = useState<string | null>(null);
 
   const close = () => {
     setQty(1);
+    setSection(null);
     setReserved(null);
     onClose();
   };
   if (!e) return null;
-  const blocked = isSoldOut(e) || isCancelled(e);
-  const max = Math.max(1, Math.min(10, e.ticketsLeft ?? 10));
+  // Theatres sell each seating section at its own price: the buyer picks one.
+  const sectioned = e.prices.length > 1;
+  const chosen = sectioned ? e.prices.find((p) => p.section === section) ?? null : null;
+  const concluded = isConcluded(e.status, e.start);
+  const blocked = isSoldOut(e) || isCancelled(e) || concluded;
+  const unitPrice = chosen ? chosen.price : e.prices.length === 1 ? e.prices[0].price : e.price;
+  const max = Math.max(1, Math.min(10, (chosen ? chosen.left : e.ticketsLeft) ?? 10));
   const extra = Object.entries(e.raw).filter(([k, v]) => !SHOWN_KEYS.has(k) && !/(_id|Id)$/.test(k) && v !== null && typeof v !== 'object');
 
   async function reserve() {
     if (!e?.id) return;
     setBusy(true);
     try {
-      await api('POST', '/reservations', { body: { event_id: e.id, quantity: qty } });
+      await api('POST', '/reservations', { body: { event_id: e.id, quantity: qty, ...(chosen && { section: chosen.section }) } });
       setReserved(e.id);
       toast({ tone: 'success', title: 'Reservation confirmed', detail: `${qty} × ${e.title}` });
       onChanged();
@@ -232,7 +239,9 @@ function EventDrawer({ event: e, onClose, onChanged }: { event: EventView | null
             <Button onClick={() => navigate('/login', { state: { from: location.pathname } })}>Sign in</Button>
           </div>
         ) : blocked ? (
-          <p className="text-sm font-medium text-ink-500">{isCancelled(e) ? 'This event was cancelled.' : 'This event is sold out.'}</p>
+          <p className="text-sm font-medium text-ink-500">{isCancelled(e) ? 'This event was cancelled.' : concluded ? 'This event has taken place.' : 'This event is sold out.'}</p>
+        ) : sectioned && !chosen ? (
+          <p className="text-sm font-medium text-ink-500">Choose where you want to sit to reserve.</p>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -241,7 +250,7 @@ function EventDrawer({ event: e, onClose, onChanged }: { event: EventView | null
                 <span className="w-8 text-center text-sm font-semibold tabular-nums" aria-live="polite">{qty}</span>
                 <button className="p-2.5 text-ink-500 hover:text-ink-900 disabled:opacity-40" onClick={() => setQty((q) => Math.min(max, q + 1))} disabled={qty >= max} aria-label="More tickets"><Plus className="size-4" /></button>
               </div>
-              {e.price !== null && <p className="text-sm text-ink-500">Total <span className="font-semibold text-ink-900">{formatMoney(e.price * qty, e.currency)}</span></p>}
+              {unitPrice !== null && <p className="text-sm text-ink-500">Total <span className="font-semibold text-ink-900">{formatMoney(unitPrice * qty, e.currency)}</span></p>}
             </div>
             <Button onClick={reserve} loading={busy} disabled={!e.id} icon={<Ticket className="size-4" />}>Reserve</Button>
           </div>
@@ -256,6 +265,28 @@ function EventDrawer({ event: e, onClose, onChanged }: { event: EventView | null
         {e.ticketsLeft !== null && <Info label="Availability" value={`${e.ticketsLeft.toLocaleString()}${e.capacity ? ` of ${e.capacity.toLocaleString()}` : ''} left`} />}
       </dl>
       {e.status && <div className="mt-4"><StatusBadge value={e.status} /></div>}
+      {sectioned && (
+        <fieldset className="mt-6">
+          <legend className="mb-2 text-sm font-semibold text-ink-900">Where do you want to sit?</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {e.prices.map((p) => {
+              const full = p.left === 0;
+              return (
+                <label key={p.section} className={cx('flex cursor-pointer items-center justify-between gap-3 rounded-xl p-3.5 ring-1 transition-colors', section === p.section ? 'bg-brand-50 ring-brand-300' : 'ring-ink-100 hover:bg-ink-50', full && 'cursor-not-allowed opacity-50')}>
+                  <span className="flex items-center gap-2.5">
+                    <input type="radio" name="section" value={p.section} checked={section === p.section} disabled={full || blocked} onChange={() => { setSection(p.section); setQty(1); }} className="size-4 accent-brand-600" />
+                    <span>
+                      <span className="block text-sm font-semibold text-ink-900">{p.section}</span>
+                      <span className="block text-xs text-ink-500">{full ? 'Sold out' : p.left !== null ? `${p.left.toLocaleString()} left` : ''}</span>
+                    </span>
+                  </span>
+                  <span className="text-sm font-semibold text-ink-900">{p.price === 0 ? 'Free' : formatMoney(p.price, e.currency)}</span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
       {e.description && <p className="mt-6 leading-relaxed text-ink-700">{e.description}</p>}
       {extra.length > 0 && (
         <dl className="mt-6 divide-y divide-ink-100 rounded-xl ring-1 ring-ink-100">
@@ -267,7 +298,7 @@ function EventDrawer({ event: e, onClose, onChanged }: { event: EventView | null
           ))}
         </dl>
       )}
-      {token && e.id && <EventReviews eventId={e.id} />}
+      {token && e.id && <EventReviews eventId={e.id} concluded={concluded} hasPlace={!!e.venueName} />}
       {!token && (
         <p className="mt-8 text-sm text-ink-500">
           <Link to="/login" state={{ from: location.pathname }} className="font-semibold text-brand-700 hover:underline">Sign in</Link> to read and write reviews.
@@ -286,30 +317,9 @@ function Info({ icon, label, value }: { icon?: ReactNode; label: string; value: 
   );
 }
 
-function EventReviews({ eventId }: { eventId: string }) {
+function EventReviews({ eventId, concluded, hasPlace }: { eventId: string; concluded: boolean; hasPlace: boolean }) {
   const { data, error, loading, reload } = useApi<unknown>(`/reviews?event_id=${encodeURIComponent(eventId)}`);
-  const toast = useToast();
-  const [rating, setRating] = useState(0);
-  const [hover, setHover] = useState(0);
-  const [comment, setComment] = useState('');
-  const [busy, setBusy] = useState(false);
   const reviews = (asList(data) ?? []).filter((r) => !r.event_id || r.event_id === eventId);
-
-  async function submit() {
-    setBusy(true);
-    try {
-      await api('POST', '/reviews', { body: { event_id: eventId, rating, comment } });
-      toast({ tone: 'success', title: 'Thanks for your review' });
-      setRating(0);
-      setComment('');
-      reload();
-    } catch (err) {
-      const { title, detail } = describeError(err, 'G1 Reviews');
-      toast({ tone: 'error', title, detail });
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <section className="mt-8">
@@ -319,7 +329,7 @@ function EventReviews({ eventId }: { eventId: string }) {
       ) : error ? (
         <ErrorState compact error={error} owner="G1 Reviews" onRetry={reload} />
       ) : reviews.length === 0 ? (
-        <p className="text-sm text-ink-500">No reviews yet. Be the first.</p>
+        <p className="text-sm text-ink-500">No reviews yet.{concluded ? ' Be the first.' : ''}</p>
       ) : (
         <ul className="space-y-3">
           {reviews.map((r, i) => (
@@ -328,29 +338,84 @@ function EventReviews({ eventId }: { eventId: string }) {
                 <Stars value={Number(r.rating) || 0} />
                 <span className="text-xs text-ink-400">{String(r.author_name ?? '')}</span>
               </div>
+              {typeof r.place_rating === 'number' && (
+                <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500">Place <Stars value={r.place_rating} /></p>
+              )}
               {typeof r.comment === 'string' && r.comment && <p className="mt-1.5 text-sm text-ink-700">{r.comment}</p>}
             </li>
           ))}
         </ul>
       )}
-      <div className="mt-4 rounded-xl p-3.5 ring-1 ring-ink-100">
-        <p className="mb-2 text-sm font-medium text-ink-700">Been there? Rate it</p>
-        <div className="flex gap-1" onMouseLeave={() => setHover(0)} role="radiogroup" aria-label="Rating">
-          {[1, 2, 3, 4, 5].map((n) => (
-            <button key={n} role="radio" aria-checked={rating === n} aria-label={`${n} star${n > 1 ? 's' : ''}`} onMouseEnter={() => setHover(n)} onClick={() => setRating(n)} className="p-0.5">
-              <Star className={cx('size-6 transition-colors', (hover || rating) >= n ? 'fill-amber-400 text-amber-400' : 'text-ink-300')} />
-            </button>
-          ))}
+      {concluded ? (
+        <div className="mt-4 rounded-xl p-3.5 ring-1 ring-ink-100">
+          <p className="mb-2 text-sm font-medium text-ink-700">Been there? Rate it</p>
+          <ReviewForm eventId={eventId} hasPlace={hasPlace} onDone={reload} />
         </div>
-        {rating > 0 && (
-          <div className="fade-in mt-3 space-y-3">
-            <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} maxLength={1000} placeholder="What stood out? (optional)"
-              className="block w-full rounded-lg px-3 py-2 text-sm ring-1 ring-inset ring-ink-200 placeholder:text-ink-400 focus:outline-none focus:ring-2 focus:ring-brand-500" />
-            <Button size="sm" onClick={submit} loading={busy}>Post review</Button>
-          </div>
-        )}
-      </div>
+      ) : (
+        <p className="mt-4 text-sm text-ink-500">You can review this event and its place once it has taken place.</p>
+      )}
     </section>
+  );
+}
+
+/** Pick 1 to 5 stars. */
+function StarPicker({ label, value, onChange }: { label: string; value: number; onChange: (n: number) => void }) {
+  const [hover, setHover] = useState(0);
+  return (
+    <div className="flex items-center gap-3">
+      <span className="w-20 text-sm text-ink-600">{label}</span>
+      <div className="flex gap-1" onMouseLeave={() => setHover(0)} role="radiogroup" aria-label={`${label} rating`}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button key={n} type="button" role="radio" aria-checked={value === n} aria-label={`${label}: ${n} star${n > 1 ? 's' : ''}`} onMouseEnter={() => setHover(n)} onClick={() => onChange(n)} className="p-0.5">
+            <Star className={cx('size-6 transition-colors', (hover || value) >= n ? 'fill-amber-400 text-amber-400' : 'text-ink-300')} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A review of a concluded event: a rating for the event and one for its place, and a comment
+ * (POST /reviews { event_id, rating, place_rating, comment } · G1 Reviews).
+ */
+export function ReviewForm({ eventId, hasPlace, onDone }: { eventId: string; hasPlace: boolean; onDone?: () => void }) {
+  const toast = useToast();
+  const [rating, setRating] = useState(0);
+  const [placeRating, setPlaceRating] = useState(0);
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ready = rating > 0 && (!hasPlace || placeRating > 0);
+
+  async function submit() {
+    setBusy(true);
+    try {
+      await api('POST', '/reviews', { body: { event_id: eventId, rating, ...(hasPlace && { place_rating: placeRating }), comment } });
+      toast({ tone: 'success', title: 'Thanks for your review' });
+      setRating(0);
+      setPlaceRating(0);
+      setComment('');
+      onDone?.();
+    } catch (err) {
+      const { title, detail } = describeError(err, 'G1 Reviews');
+      toast({ tone: 'error', title, detail });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <StarPicker label="The event" value={rating} onChange={setRating} />
+      {hasPlace && <StarPicker label="The place" value={placeRating} onChange={setPlaceRating} />}
+      {rating > 0 && (
+        <div className="fade-in space-y-3 pt-1">
+          <textarea value={comment} onChange={(e) => setComment(e.target.value)} rows={3} maxLength={1000} placeholder="What stood out? (optional)" aria-label="Comment"
+            className="block w-full rounded-lg px-3 py-2 text-sm ring-1 ring-inset ring-ink-200 placeholder:text-ink-400 focus:outline-none focus:ring-2 focus:ring-brand-500" />
+          <Button size="sm" onClick={submit} loading={busy} disabled={!ready}>Post review</Button>
+        </div>
+      )}
+    </div>
   );
 }
 

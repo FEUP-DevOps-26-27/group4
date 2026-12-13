@@ -1,14 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
-import { Building2, CalendarClock, CalendarPlus, CreditCard, Plus, QrCode, Search, Star, Ticket } from 'lucide-react';
-import { Stars } from './EventsPage';
+import { Building2, CalendarClock, CalendarPlus, CreditCard, Plus, QrCode, Search, Star, Ticket, Undo2 } from 'lucide-react';
+import { ReviewForm, Stars } from './EventsPage';
+import { isConcluded } from '../lib/events';
 import { api, describeError } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDate, formatMoney, shortId } from '../lib/format';
 import { useToast } from '../lib/toast';
 import { asList, useApi } from '../lib/useApi';
 import { ResourceView, RecordDrawer } from '../components/ResourceView';
-import { Button, Card, Drawer, EmptyState, ErrorState, Field, PageHeader, Select, Skeleton, StatusBadge, Tabs } from '../components/ui';
+import { Button, Card, Drawer, EmptyState, ErrorState, Field, PageHeader, Select, Skeleton, StatusBadge, Tabs, cx } from '../components/ui';
 
 type Row = Record<string, unknown>;
 const s = (v: unknown) => (v === undefined || v === null ? '' : String(v));
@@ -33,8 +34,32 @@ export function TicketsPage() {
 
 function TicketWallet() {
   const { data, error, loading, reload } = useApi<unknown>('/tickets');
+  const toast = useToast();
   const [open, setOpen] = useState<Row | null>(null);
+  const [returning, setReturning] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<Row | null>(null);
   const rows = asList(data);
+
+  // Return a ticket before the event: the seat goes back on sale and the price is refunded
+  // (POST /tickets/{id}/return · G3 Ticketing, refund by G3 Billing).
+  async function giveBack(t: Row) {
+    const id = s(t.ticket_id ?? t.id);
+    const price = typeof t.price === 'number' ? formatMoney(t.price, s(t.currency) || 'EUR') : 'the ticket price';
+    if (!confirm(`Return your ticket for “${s(t.event_title ?? t.title)}”? You’ll get ${price} back.`)) return;
+    setReturning(id);
+    try {
+      const res = await api<{ refund?: Row }>('POST', `/tickets/${encodeURIComponent(id)}/return`);
+      const amount = typeof res?.refund?.amount === 'number' ? formatMoney(Math.abs(res.refund.amount), s(res.refund.currency) || 'EUR') : undefined;
+      toast({ tone: 'success', title: 'Ticket returned', detail: amount ? `${amount} refunded` : undefined });
+      reload();
+    } catch (e) {
+      const { title, detail } = describeError(e, 'G3 Ticketing');
+      toast({ tone: 'error', title, detail });
+    } finally {
+      setReturning(null);
+    }
+  }
+
   if (loading && data === undefined) {
     return <div className="grid gap-4 md:grid-cols-2">{[0, 1].map((i) => <Skeleton key={i} className="h-36" />)}</div>;
   }
@@ -49,35 +74,66 @@ function TicketWallet() {
       </Card>
     );
   }
-  const sorted = [...rows].sort((a, b) => s(a.starts_at ?? a.event_date).localeCompare(s(b.starts_at ?? b.event_date)));
+  const when = (t: Row) => s(t.starts_at ?? t.event_date ?? t.date);
+  const isPast = (t: Row) => isConcluded(s(t.event_status) || null, when(t) || null);
+  const upcoming = rows.filter((t) => !isPast(t)).sort((a, b) => when(a).localeCompare(when(b)));
+  const past = rows.filter(isPast).sort((a, b) => when(b).localeCompare(when(a)));
+
+  const card = (t: Row, i: number) => {
+    const id = s(t.ticket_id ?? t.id ?? t.code);
+    const title = s(t.event_title ?? t.event_name ?? t.title ?? (t.event as Row | undefined)?.title) || 'Ticket';
+    const date = when(t);
+    const past = isPast(t);
+    const valid = /^(valid|active|issued|confirmed)$/i.test(s(t.status) || 'valid');
+    const eventId = s(t.event_id ?? (t.event as Row | undefined)?.event_id);
+    return (
+      <div key={id || i} className={cx('ticket-notch fade-in flex overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-ink-100', !valid && 'opacity-70')}>
+        <div className="flex flex-1 flex-col p-5">
+          <button onClick={() => setOpen(t)} className="text-left">
+            <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">{!valid ? s(t.status) : past ? 'Past event' : 'Admit one'}</p>
+            <h3 className="mt-1 text-lg font-semibold leading-snug text-ink-900 hover:underline">{title}</h3>
+            {date && <p className="mt-1 text-sm text-ink-500">{formatDate(date)}</p>}
+          </button>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-ink-500">
+            {t.status !== undefined && <StatusBadge value={s(t.status)} />}
+            {t.section !== undefined && <span>{s(t.section)}</span>}
+            {t.seat !== undefined && <span>Seat {s(t.seat)}</span>}
+            {typeof t.price === 'number' && <span>{formatMoney(t.price, s(t.currency) || 'EUR')}</span>}
+          </div>
+          {valid && (
+            <div className="mt-auto flex flex-wrap gap-2 pt-4">
+              {!past && <Button size="sm" variant="secondary" icon={<Undo2 className="size-3.5" />} loading={returning === id} onClick={() => giveBack(t)}>Return ticket</Button>}
+              {past && eventId && <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing(t)}>Write a review</Button>}
+            </div>
+          )}
+        </div>
+        <div className="flex w-28 flex-col items-center justify-center gap-2 border-l-2 border-dashed border-ink-100 bg-ink-25 p-3">
+          <QrCode className="size-12 text-ink-800" aria-hidden />
+          <span className="font-mono text-[10px] text-ink-500">{shortId(id)}</span>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <>
-      <div className="grid gap-4 md:grid-cols-2">
-        {sorted.map((t, i) => {
-          const id = s(t.ticket_id ?? t.id ?? t.code);
-          const title = s(t.event_title ?? t.event_name ?? t.title ?? (t.event as Row | undefined)?.title) || 'Ticket';
-          const when = s(t.starts_at ?? t.event_date ?? t.date);
-          const past = when && new Date(when).getTime() < Date.now();
-          return (
-            <button key={id || i} onClick={() => setOpen(t)} className="ticket-notch fade-in flex overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-ink-100 transition-shadow hover:shadow-md">
-              <div className="flex-1 p-5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">{past ? 'Past event' : 'Admit one'}</p>
-                <h3 className="mt-1 text-lg font-semibold leading-snug text-ink-900">{title}</h3>
-                {when && <p className="mt-1 text-sm text-ink-500">{formatDate(when)}</p>}
-                <div className="mt-4 flex items-center gap-2">
-                  {t.status !== undefined && <StatusBadge value={s(t.status)} />}
-                  {t.seat !== undefined && <span className="text-xs font-medium text-ink-500">Seat {s(t.seat)}</span>}
-                </div>
-              </div>
-              <div className="flex w-28 flex-col items-center justify-center gap-2 border-l-2 border-dashed border-ink-100 bg-ink-25 p-3">
-                <QrCode className="size-12 text-ink-800" aria-hidden />
-                <span className="font-mono text-[10px] text-ink-500">{shortId(id)}</span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {upcoming.length > 0 && <div className="grid gap-4 md:grid-cols-2">{upcoming.map(card)}</div>}
+      {past.length > 0 && (
+        <>
+          <h2 className="mb-3 mt-8 text-sm font-semibold text-ink-900">Past events: review the event and its place</h2>
+          <div className="grid gap-4 md:grid-cols-2">{past.map(card)}</div>
+        </>
+      )}
       <RecordDrawer row={open} owner="G3 Ticketing" onClose={() => setOpen(null)} />
+      <Drawer open={!!reviewing} onClose={() => setReviewing(null)} title={`Review “${s(reviewing?.event_title ?? reviewing?.title)}”`} subtitle="POST /reviews · G1 Reviews">
+        {reviewing && (
+          <ReviewForm
+            eventId={s(reviewing.event_id ?? (reviewing.event as Row | undefined)?.event_id)}
+            hasPlace
+            onDone={() => setReviewing(null)}
+          />
+        )}
+      </Drawer>
     </>
   );
 }
@@ -146,7 +202,7 @@ export function BillingPage() {
 export function ReviewsPage() {
   return (
     <>
-      <PageHeader eyebrow="G1 Reviews" title="Reviews" description="What people are saying about recent events. To write a review, open an event in Discover." actions={<Link to="/events"><Button variant="secondary">Go to events</Button></Link>} />
+      <PageHeader eyebrow="G1 Reviews" title="Reviews" description="What people say about past events and their places. To write one, go to My tickets: events you attended have a “Write a review” button." actions={<Link to="/tickets"><Button variant="secondary">My tickets</Button></Link>} />
       <ResourceView path="/reviews" owner="G1 Reviews" emptyTitle="No reviews yet" emptyText="Reviews appear once attendees rate an event." />
     </>
   );
@@ -168,23 +224,28 @@ function ReviewList({ query }: { query: string }) {
   if (loading && data === undefined) return <Skeleton className="h-24" />;
   if (error) return <ErrorState compact error={error} owner="G1 Reviews" onRetry={reload} />;
   if (reviews.length === 0) return <p className="text-sm text-ink-500">No reviews yet.</p>;
-  const avg = reviews.reduce((n, r) => n + (Number(r.rating) || 0), 0) / reviews.length;
+  // A place's reviews are scored by their place rating, an event's by the event rating.
+  const key = query.startsWith('venue_id=') ? 'place_rating' : 'rating';
+  const rated = reviews.filter((r) => typeof r[key] === 'number');
+  const avg = rated.length ? rated.reduce((n, r) => n + Number(r[key]), 0) / rated.length : 0;
   return (
     <>
       <div className="mb-4 flex items-center gap-3 rounded-xl bg-ink-50 p-4">
         <span className="text-3xl font-bold tabular-nums text-ink-900">{avg.toFixed(1)}</span>
         <div>
           <Stars value={Math.round(avg)} />
-          <p className="mt-0.5 text-xs text-ink-500">{reviews.length} review{reviews.length === 1 ? '' : 's'}</p>
+          <p className="mt-0.5 text-xs text-ink-500">{key === 'place_rating' ? 'Place rating · ' : ''}{rated.length} review{rated.length === 1 ? '' : 's'}</p>
         </div>
       </div>
       <ul className="space-y-3">
         {reviews.map((r, i) => (
           <li key={s(r.review_id ?? i)} className="rounded-xl p-3.5 ring-1 ring-ink-100">
             <div className="flex items-center justify-between gap-3">
-              <Stars value={Number(r.rating) || 0} />
+              <Stars value={Number(r[key]) || 0} />
               <span className="truncate text-xs text-ink-400">{[s(r.author_name), r.created_at ? formatDate(s(r.created_at), { time: false }) : ''].filter(Boolean).join(' · ')}</span>
             </div>
+            {key === 'rating' && typeof r.place_rating === 'number' && <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500">Place <Stars value={r.place_rating} /></p>}
+            {key === 'place_rating' && typeof r.rating === 'number' && <p className="mt-1 flex items-center gap-1.5 text-xs text-ink-500">Event <Stars value={r.rating} /></p>}
             {!!(r.event_title || r.venue_name) && <p className="mt-1 text-xs font-medium text-ink-500">{[s(r.event_title), s(r.venue_name)].filter(Boolean).join(' · ')}</p>}
             {typeof r.comment === 'string' && r.comment && <p className="mt-1.5 text-sm text-ink-700">{r.comment}</p>}
           </li>
@@ -324,13 +385,18 @@ function NewEventDrawer({ open, onClose, onCreated }: { open: boolean; onClose: 
   const [step, setStep] = useState<'ask' | 'choose' | 'details'>('ask');
   const [request, setRequest] = useState<RoomRequest | null>(null);
   const [choice, setChoice] = useState<{ place: Offer; date: string } | null>(null);
+  const [sectionPrices, setSectionPrices] = useState<Record<string, string>>({});
   const [reviewsFor, setReviewsFor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
   const today = toLocalInput(new Date()).slice(0, 10);
 
-  const close = () => { setF(blank); setStep('ask'); setRequest(null); setChoice(null); setReviewsFor(null); setErr(null); onClose(); };
+  const close = () => { setF(blank); setStep('ask'); setRequest(null); setChoice(null); setSectionPrices({}); setReviewsFor(null); setErr(null); onClose(); };
+  // A theatre's seating sections, each sold at its own price (requirements: "theaters with several ticket prices").
+  const sectionsOf = (p: Offer | undefined) =>
+    Array.isArray(p?.sections) ? (p.sections as Row[]).map((x) => ({ name: s(x.name), seats: Number(x.seats) || 0 })).filter((x) => x.name) : [];
+  const sections = sectionsOf(choice?.place);
 
   async function ask(e: FormEvent) {
     e.preventDefault();
@@ -359,7 +425,10 @@ function NewEventDrawer({ open, onClose, onCreated }: { open: boolean; onClose: 
         body: {
           title: f.title.trim(), category: f.category.trim() || undefined, description: f.description.trim() || undefined,
           venue_id: s(choice.place.venue_id ?? choice.place.id), starts_at: new Date(`${choice.date}T${f.time || '20:00'}`).toISOString(),
-          participants: request.participants, price_from: f.price_from ? Number(f.price_from) : undefined, room_request_id: request.request_id,
+          participants: request.participants, room_request_id: request.request_id,
+          ...(sections.length > 1
+            ? { ticket_prices: sections.map((x) => ({ section: x.name, price: Number(sectionPrices[x.name]) || 0 })) }
+            : { price_from: f.price_from ? Number(f.price_from) : undefined }),
         },
       });
       toast({ tone: 'success', title: 'Event published', detail: `${f.title} · ${s(choice.place.name)}` });
@@ -421,6 +490,7 @@ function NewEventDrawer({ open, onClose, onCreated }: { open: boolean; onClose: 
                     <div className="min-w-0">
                       <p className="font-semibold text-ink-900">{s(p.name)}</p>
                       <p className="text-sm text-ink-500">{[s(p.kind), p.rooms ? `${s(p.rooms)} room${Number(p.rooms) === 1 ? '' : 's'}` : '', p.capacity ? `${Number(p.capacity).toLocaleString()} places` : ''].filter(Boolean).join(' · ')}</p>
+                      {sectionsOf(p).length > 1 && <p className="text-xs text-ink-500">Sections, each with its own ticket price: {sectionsOf(p).map((x) => `${x.name} (${x.seats.toLocaleString()})`).join(', ')}</p>}
                     </div>
                     {typeof p.cost_per_day === 'number' && <p className="shrink-0 text-right text-sm font-semibold text-ink-900">{formatMoney(p.cost_per_day, s(p.currency) || 'EUR')}<span className="block text-xs font-normal text-ink-500">per day</span></p>}
                   </div>
@@ -457,7 +527,19 @@ function NewEventDrawer({ open, onClose, onCreated }: { open: boolean; onClose: 
             </Select>
             <Field label="Starts at" type="time" required value={f.time} onChange={set('time')} />
           </div>
-          <Field label="Ticket price from (€)" type="number" min={0} step="0.5" value={f.price_from} onChange={set('price_from')} />
+          {sections.length > 1 ? (
+            <fieldset>
+              <legend className="mb-1.5 text-sm font-medium text-ink-700">Ticket price per section (€)</legend>
+              <div className="grid grid-cols-2 gap-4">
+                {sections.map((x) => (
+                  <Field key={x.name} label={`${x.name} · ${x.seats.toLocaleString()} seats`} type="number" min={0} step="0.5" required
+                    value={sectionPrices[x.name] ?? ''} onChange={(e) => setSectionPrices((p) => ({ ...p, [x.name]: e.target.value }))} />
+                ))}
+              </div>
+            </fieldset>
+          ) : (
+            <Field label="Ticket price (€)" type="number" min={0} step="0.5" value={f.price_from} onChange={set('price_from')} />
+          )}
           <div>
             <label htmlFor="desc" className="mb-1.5 block text-sm font-medium text-ink-700">Description</label>
             <textarea id="desc" rows={4} value={f.description} onChange={set('description')} className="block w-full rounded-lg px-3.5 py-2.5 text-sm shadow-sm ring-1 ring-inset ring-ink-200 focus:outline-none focus:ring-2 focus:ring-brand-500" />
@@ -480,8 +562,10 @@ export function VenuesPage() {
   const [creating, setCreating] = useState(false);
   const [reviewing, setReviewing] = useState<{ title: string; query: string } | null>(null);
   const [version, setVersion] = useState(0);
-  const blank = { name: '', city: '', kind: 'theatre', rooms: '1', capacity: '', cost_per_day: '' };
+  const blank = { name: '', city: '', kind: 'theatre', rooms: '1', capacity: '', cost_per_day: '', sections: '' };
   const [f, setF] = useState(blank);
+  // "Plateia 600, Balcão 280" → [{ name: 'Plateia', seats: 600 }, { name: 'Balcão', seats: 280 }]
+  const parsedSections = f.sections.split(',').map((x) => x.trim().match(/^(.+?)\s+(\d+)$/)).filter((m): m is RegExpMatchArray => !!m).map((m) => ({ name: m[1], seats: Number(m[2]) }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -492,7 +576,10 @@ export function VenuesPage() {
     setErr(null);
     try {
       await api('POST', '/venues', {
-        body: { name: f.name.trim(), city: f.city.trim(), kind: f.kind, rooms: Number(f.rooms) || 1, capacity: Number(f.capacity), cost_per_day: f.cost_per_day ? Number(f.cost_per_day) : undefined },
+        body: {
+          name: f.name.trim(), city: f.city.trim(), kind: f.kind, rooms: Number(f.rooms) || 1, cost_per_day: f.cost_per_day ? Number(f.cost_per_day) : undefined,
+          ...(parsedSections.length > 1 ? { sections: parsedSections, capacity: parsedSections.reduce((n, x) => n + x.seats, 0) } : { capacity: Number(f.capacity) }),
+        },
       });
       toast({ tone: 'success', title: 'Place added', detail: f.name });
       setF(blank);
@@ -547,9 +634,12 @@ export function VenuesPage() {
             </div>
             <div className="grid grid-cols-3 gap-4">
               <Field label="Rooms" type="number" min={1} value={f.rooms} onChange={set('rooms')} />
-              <Field label="Places" type="number" min={1} required value={f.capacity} onChange={set('capacity')} hint="People it holds" />
+              <Field label="Places" type="number" min={1} required={parsedSections.length < 2} disabled={parsedSections.length > 1}
+                value={parsedSections.length > 1 ? String(parsedSections.reduce((n, x) => n + x.seats, 0)) : f.capacity} onChange={set('capacity')} hint="People it holds" />
               <Field label="Cost per day (€)" type="number" min={0} step="1" value={f.cost_per_day} onChange={set('cost_per_day')} />
             </div>
+            <Field label="Seating sections (optional)" value={f.sections} onChange={set('sections')} placeholder="Plateia 600, Balcão 280"
+              hint="For theatres: each section gets its own ticket price. Name and seats, separated by commas." />
           </form>
         </Drawer>
       )}

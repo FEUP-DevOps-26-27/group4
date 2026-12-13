@@ -13,6 +13,32 @@ const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10); // equalises logi
 
 const app = express();
 app.disable('x-powered-by');
+
+// Correlation ID + structured request log (one JSON line on stdout per request, collected by Promtail -> Loki).
+// The ID comes from the gateway's X-Correlation-ID header, or is generated when the service is called directly.
+// Metrics scrapes are skipped, like in metricsMiddleware.
+app.use((req, res, next) => {
+  if (req.path === '/metrics' || req.path === '/users/metrics') return next();
+  const incoming = req.get('x-correlation-id');
+  const correlationId = incoming && /^[A-Za-z0-9._-]{1,128}$/.test(incoming) ? incoming : crypto.randomUUID();
+  res.setHeader('x-correlation-id', correlationId);
+  const started = Date.now();
+  res.on('finish', () => {
+    const status = res.statusCode;
+    console.log(JSON.stringify({
+      ts: new Date().toISOString(),
+      level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+      service: 'users-service',
+      correlationId,
+      method: req.method,
+      path: req.path,
+      status,
+      durationMs: Date.now() - started,
+      error: res.locals.logError, // set by the error handler below for unexpected errors
+    }));
+  });
+  return next();
+});
 app.use(metricsMiddleware);
 app.use(express.json({ limit: '100kb' }));
 
@@ -447,6 +473,7 @@ app.use((_req, res) => problem(res, 404, 'Not Found', 'no such route'));
 // eslint-disable-next-line no-unused-vars
 app.use((err, _req, res, _next) => {
   if (err.type === 'entity.parse.failed') return problem(res, 400, 'Bad Request', 'invalid JSON body');
+  res.locals.logError = err.message;
   console.error(err);
   return problem(res, 500, 'Internal Server Error', 'unexpected error');
 });
