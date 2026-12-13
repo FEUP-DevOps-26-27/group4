@@ -15,7 +15,7 @@ export const GATEWAY_DOMAINS: GatewayDomain[] = [
   { prefix: '/.well-known/openid-configuration', owner: 'G4', service: 'Users', access: 'public' },
   { prefix: '/.well-known/jwks.json', owner: 'G4', service: 'Users', access: 'public' },
   { prefix: '/admin', owner: 'G4', service: 'Users', access: 'jwt', note: 'Admins only (GET, PATCH)' },
-  { prefix: '/events', owner: 'G2', service: 'Events', access: 'public', note: 'GET is public; writes need a JWT' },
+  { prefix: '/events', owner: 'G2', service: 'Events', access: 'public', note: 'GET /events and GET /events/{id} are public; the rest needs a JWT' },
   { prefix: '/promoters', owner: 'G2', service: 'Events', access: 'jwt' },
   { prefix: '/me', owner: 'G2', service: 'Events', access: 'jwt' },
   { prefix: '/reviews', owner: 'G1', service: 'Reviews', access: 'public', note: 'GET is public; writes need a JWT' },
@@ -41,7 +41,7 @@ export const GRANTABLE_ROLES = ['promoter', 'venue-manager', 'admin'] as const s
 
 export const ROLE_INFO: Record<Role, { label: string; description: string; tone: string }> = {
   client: { label: 'Client', description: 'Browse events, reserve tickets, pay and review. Every account has it.', tone: 'bg-sky-50 text-sky-800 ring-sky-200' },
-  promoter: { label: 'Promoter', description: 'Run events (Event studio): request places, postpone events, see ratings and reviews, and pay for rooms.', tone: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
+  promoter: { label: 'Promoter', description: 'Run events (Event studio): create drafts, book a place, publish, set ticket prices, postpone or cancel, read reviews and pay for rooms.', tone: 'bg-emerald-50 text-emerald-800 ring-emerald-200' },
   'venue-manager': { label: 'Venue manager', description: 'Own venues in Places (G5): add, edit, unlist and remove them, and see or cancel their bookings.', tone: 'bg-violet-50 text-violet-800 ring-violet-200' },
   admin: { label: 'Admin', description: 'Manage accounts and roles, and see the activity log and system tools.', tone: 'bg-amber-50 text-amber-900 ring-amber-200' },
 };

@@ -74,7 +74,10 @@ What works against the real backend:
 |---|---|---|
 | Register, login, JWT, profile, admin role changes | G4 (us) | Ready: matches our Users service exactly. |
 | Reviews and ratings | G1 | Ready: follows G1's published API ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), and `cdk.json` points `/reviews` and `/ratings` at G1's live service. Writing a review also needs G3 to be live: G1 asks G3 whether the author had a ticket. |
-| Events, reservations, payments, venues | G2, G3, G5 | Not yet. `cdk.json` still points these routes at placeholder URLs, and the frontend guesses their API formats, so these pages may need changes once those services exist. |
+| Events, promoter profiles, Event studio | G2 | Ready in code: follows G2's published API ([`event-service.yaml`, `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)). `cdk.json` still points `/events`, `/promoters` and `/me` at a placeholder until G2 sends its address. |
+| Ticket types, prices and reservations | G3 Ticketing | Ready in code: follows G3's ticketing `openapi.json` (availability, sales, ticket types, `POST /reservations`). Not deployed yet. |
+| My tickets, returns, billing | G3 | Not yet: these pages still use our earlier proposal and will change to G3's API next. |
+| Venues | G5 | Follows G5's published API; not deployed yet. |
 
 ## Roles and access
 
@@ -84,7 +87,7 @@ People who are not signed in are **guests**. Every account has **client**; an ad
 |---|---|---|---|---|---|
 | Browse events, sign up, sign in | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Own profile, buy and return tickets, billing, review events you attended | | ✓ | ✓ | ✓ | ✓ |
-| Event studio: find venues, publish, postpone and cancel own events, see their ratings and reviews | | | ✓ | | |
+| Event studio: register as a promoter, create drafts, book a place, publish, set ticket prices, edit, postpone and cancel own events, see their reviews | | | ✓ | | |
 | Venues: search listed venues, with their ratings and, on request, their reviews | | | ✓ | ✓ | ✓ |
 | My venues: submit, edit, unlist/relist and remove own venues; see and cancel their bookings | | | | ✓ | |
 | Venue charges: what you owe for the venues you booked (admins see all) | | | ✓ | | ✓ |
@@ -93,20 +96,23 @@ People who are not signed in are **guests**. Every account has **client**; an ad
 
 ### What promoters do, and what the frontend expects from the other groups
 
-These follow the requirements ("as a promoter…") and the project diagram. Venue requests use **G5's published API** ([`openapi.yaml`](https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml)) as it is. Reviews use **G1's published API** ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)) too. The G2 and G3 formats are still **proposals**: the demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them, and we will adapt the frontend if a group chooses differently.
+These follow the requirements ("as a promoter…") and the project diagram. Events use **G2's published API** ([`event-service.yaml` and `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)), ticket types **G3's** ticketing `openapi.json`, venue requests **G5's** ([`openapi.yaml`](https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml)) and reviews **G1's** ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), each as it is. The demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them.
 
 | Promoter can… | Request | Owner |
 |---|---|---|
-| Find venues for an event | `GET /venues?city=&minCapacity=&from=&to=&days=` (Listed venues with `days` free days in a row between `from` and `to`), then `GET /venues/{id}/availability?firstDay=&lastDay=` → `{ available, takenDays }` to offer the start days | G5 |
-| Publish the event on one of them | `POST /events` `{ title, category, description, venue_id, starts_at, days, ticket_prices: [{ section, price, seats }] }`. G2 then books the venue with G5 (`POST /bookings`, service to service) and passes on G5's 409 if the days are taken. | G2 → G5 |
-| See venues' ratings, and their reviews if asked | `rating` on each venue from `GET /venues`; `GET /reviews?venueId=&target=VENUE` and `GET /ratings/venues/{venueId}` | G5, G1 |
-| See ratings and reviews of their own events | `GET /me/events` (each event with `rating` and `review_count`), `GET /reviews?eventId=&target=EVENT` and `GET /ratings/events/{eventId}` | G2, G1 |
-| Postpone an event | `PATCH /events/{id}` `{ starts_at }`: same venue, a later date. G2 rebooks with G5 (`POST /bookings` with `replacesBookingId`). Status becomes `postponed`. | G2 → G5 |
-| Cancel an event | `DELETE /events/{id}`; G2 cancels the booking (`DELETE /bookings/{id}`) | G2 → G5 |
+| Register as a promoter (once) | `GET /promoters/{sub}` (404 until registered), then `POST /promoters` `{ taxId, contactEmail }` with a valid NIF; change it with `PUT /promoters/me` | G2 |
+| Create an event | `POST /events` `{ title, description, category, maxTickets, startDateTime, endDateTime, minAge? }` → `{ eventId }`, as a `DRAFT` without a place | G2 |
+| Book a place for it | `GET /events/{id}/places?city=` (places from G5 that hold `maxTickets` and are free on those days), then `PUT /events/{id}/place` `{ placeId }`. G2 books it with G5 (`POST /bookings`, service to service). | G2 → G5 |
+| Edit or delete a draft, publish it | `PUT /events/{id}` `{ title, description, category, maxTickets, minAge? }`, `DELETE /events/{id}` (drafts only), `POST /events/{id}/publish` (needs a place and a future start) | G2 |
+| Set ticket types and prices | `GET /ticketing/events/{id}/sales`, then `PUT /ticketing/events/{id}/ticket-types` `{ ticketTypes: [{ name, price: "25.00", quantity }] }`. The quantities add up to at most `maxTickets`; sales open with the first type. | G3 Ticketing |
+| Postpone or cancel a published event | `POST /events/{id}/postpone` `{ newStartDateTime, newEndDateTime }` (G2 rebooks the place if the days change), `POST /events/{id}/cancel` `{ reason }` (G2 cancels the booking) | G2 → G5 |
+| List their events | `GET /me/events?status=&page=&limit=` → `{ items, total, page, limit }` | G2 |
+| See venues' ratings, and their reviews if asked | `rating` on each place offer and each venue from `GET /venues`; `GET /reviews?venueId=&target=VENUE` and `GET /ratings/venues/{venueId}` | G5, G1 |
+| See ratings and reviews of their ended events | `GET /reviews?eventId=&target=EVENT` and `GET /ratings/events/{eventId}` (G2 also offers `GET /events/{id}/rating`) | G1, G2 |
 | See what they owe for venues | `GET /venue-charges`: promoters get only their own (the booking's `amount`) | G3 Billing |
 
-- **Ticket prices belong to the event.** G5 venues have no seating sections, so the promoter sets the price levels when publishing: one "General admission", or several (for example a theatre's stalls and balcony), each with its seats. The seats add up to at most the venue's capacity.
-- **Venue ratings come from reviews.** A G1 review rates either the event (`target: EVENT`) or the venue it took place in (`target: VENUE`; G1 learns the venue from the "event ended" message). G5 reads venues' ratings from G1 (`GET /ratings/venues`), and G2 can do the same for its events.
+- **Ticket types belong to G3.** The event only says how many tickets there can be (`maxTickets`); the promoter sets the types (for example a theatre's stalls and balcony) and their prices in G3 once the event is published. A type with tickets sold keeps its price and can't be removed.
+- **Venue ratings come from reviews.** A G1 review rates either the event (`target: EVENT`) or the venue it took place in (`target: VENUE`; G1 learns the venue from the "event completed" message). G5 reads venues' ratings from G1 (`GET /ratings/venues`), and G2 does the same for its events.
 
 ### What venue managers do (G5's API)
 
@@ -124,11 +130,12 @@ G5 owns these endpoints and checks the `venue-manager` role and ownership (`sub`
 
 ### What clients do, and what the frontend expects
 
-These follow the "as a user…" requirements and the description of places. They are proposals too, and the demo backend implements them.
+These follow the "as a user…" requirements and the description of places. Browsing and reserving use G2's and G3's published APIs; returns and payments still use our earlier proposal. The demo backend implements all of them.
 
 | Client can… | Request | Owner |
 |---|---|---|
-| Buy a ticket, choosing a price level where the event has several | `POST /reservations` `{ event_id, quantity, section }`, then pay the invoice with `POST /payments` `{ invoice_id }`. Events list their prices in `ticket_prices: [{ section, price, seats, left }]`. | G3 |
+| Browse and search events, signed in or not | `GET /events?category=&city=&from=&to=&page=&limit=` (published events) and `GET /events/{id}`: public, no token needed | G2 |
+| Reserve tickets, choosing a ticket type where the event has several | `GET /ticketing/events/{id}/availability` → `{ salesStatus, ticketTypes: [{ ticketTypeId, name, price, available }] }`, then `POST /reservations` `{ eventId, items: [{ ticketTypeId, quantity }] }` → a reservation `HELD` for 10 minutes. Paying: `POST /payments` `{ invoice_id }` (earlier proposal, to be moved to G3 Billing's API). | G3 |
 | Return a ticket and be reimbursed | `POST /tickets/{id}/return` → `{ ticket, refund }`. Allowed until the event starts (any time if it was cancelled). The seat goes back on sale. A paid ticket is refunded (a payment with `status: refunded` and a negative `amount`). An unpaid one lowers its invoice instead. | G3 Ticketing, G3 Billing |
 | Review an ended event and its venue | `POST /reviews` `{ eventId, target: "EVENT" \| "VENUE", rating, content }`: one review per person and target, `rating` 1–5, `content` optional (up to 2000 characters). G1 answers 422 if the event hasn't ended or was cancelled, 409 if you already reviewed it, 403 if you had no ticket. The frontend offers it on the event and from My tickets, on past events. | G1 |
 | Edit or delete their review | `PATCH /reviews/{reviewId}` `{ rating, content }` (the author only), `DELETE /reviews/{reviewId}` (the author, or an admin). From the Reviews page or the event. | G1 |

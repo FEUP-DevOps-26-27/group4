@@ -207,11 +207,14 @@ export class DcnStack extends cdk.Stack {
     // and read the user and roles from it.
     // The ids end in "-token" so CloudFormation creates new integrations instead of updating the old ones:
     // an update merges header mappings, which kept the old X-User-* overwrites next to the new removals.
-    // Reads that need no token: the catalogue search (GET /events, G2), and reviews and ratings (G1 answers
-    // GET without a token). There the secured route leaves GET out and a public GET route takes it. The
-    // token, if the browser sends one, still reaches the service.
-    const publicReads: Record<string, { root?: boolean; proxy?: boolean }> = {
-      events: { root: true },
+    // Reads that need no token: the catalogue search (GET /events) and one event's details
+    // (GET /events/{eventId}) from G2, and reviews and ratings (G1 answers GET without a token). There the
+    // secured route leaves GET out and a public GET route takes it. The token, if the browser sends one,
+    // still reaches the service (G2 shows a DRAFT to its owner only).
+    // "item" is one path segment only: GET /events/{eventId}/places and the other deeper G2 routes keep
+    // the token check, through GET /events/{proxy+}, which API Gateway matches after the more specific route.
+    const publicReads: Record<string, { root?: boolean; item?: boolean; proxy?: boolean }> = {
+      events: { root: true, item: true },
       reviews: { root: true, proxy: true },
       ratings: { root: true, proxy: true },
     };
@@ -225,6 +228,10 @@ export class DcnStack extends cdk.Stack {
           new integ.HttpUrlIntegration(`${p}-proxy-token`, `${base}/${p}/{proxy}`, { parameterMapping: strip() }), true);
         if (open.root) {
           route(GET, `/${p}`, new integ.HttpUrlIntegration(`${p}-public`, `${base}/${p}`, { parameterMapping: strip() }), false);
+        }
+        if (open.item) {
+          route(GET, `/${p}/{id}`,
+            new integ.HttpUrlIntegration(`${p}-item-public`, `${base}/${p}/{id}`, { parameterMapping: strip() }), false);
         }
         if (open.proxy) {
           route(GET, `/${p}/{proxy+}`,
