@@ -71,15 +71,16 @@ export function AdminUsersPage() {
       <PageHeader
         eyebrow="Admin · G4 Users"
         title="Users"
-        description="Find accounts, make people promoters or admins, and suspend accounts. Every change is recorded in the activity log."
+        description="Find accounts, make people promoters, venue managers or admins, and suspend accounts. Every change is recorded in the activity log."
         actions={<Link to="/admin/activity"><Button variant="secondary">Activity log</Button></Link>}
       />
 
-      <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         {stats.data ? (
           <>
             <StatTile label="Accounts" value={stats.data.users.total} hint={`${stats.data.users.new_7d} new this week`} />
             <StatTile label="Promoters" value={stats.data.roles.promoter} />
+            <StatTile label="Venue managers" value={stats.data.roles['venue-manager']} />
             <StatTile label="Admins" value={stats.data.roles.admin} hint="active" />
             <StatTile label="Suspended" value={stats.data.users.disabled} />
             <StatTile
@@ -110,6 +111,7 @@ export function AdminUsersPage() {
           <Select aria-label="Role" value={role} onChange={(e) => { setRole(e.target.value as '' | Role); setOffset(0); }} className="sm:w-44">
             <option value="">All roles</option>
             <option value="promoter">Promoters</option>
+            <option value="venue-manager">Venue managers</option>
             <option value="admin">Admins</option>
           </Select>
           <Select aria-label="Status" value={status} onChange={(e) => { setStatus(e.target.value as '' | 'active' | 'disabled'); setOffset(0); }} className="sm:w-44">

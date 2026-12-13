@@ -12,8 +12,8 @@ info:
     these headers only when the request came through the Gateway. Clients never send them: the
     Gateway strips any client-supplied `X-User-Id`, `X-User-Roles` and `X-Service-Name`.
 
-    **Roles.** Every account has `client`; an admin can add `promoter` and `admin`. Roles are
-    stored and put in tokens in the order client, promoter, admin.
+    **Roles.** Every account has `client`; an admin can add `promoter`, `venue-manager` and `admin`.
+    Roles are stored and put in tokens in the order client, promoter, venue-manager, admin.
 
     **Errors.** Errors produced by this service use `application/problem+json`. Errors produced by the
     Gateway itself (for example 401 for a missing or invalid token) use the AWS default JSON body
@@ -521,7 +521,7 @@ components:
   schemas:
     Role:
       type: string
-      enum: [client, promoter, admin]
+      enum: [client, promoter, venue-manager, admin]
     User:
       type: object
       required: [user_id, name, email, roles]
@@ -714,11 +714,13 @@ components:
         roles:
           type: object
           description: Accounts with each role (admins counts active ones only)
-          required: [client, promoter, admin]
+          required: [client, promoter, venue-manager, admin]
           properties:
             client:
               type: integer
             promoter:
+              type: integer
+            venue-manager:
               type: integer
             admin:
               type: integer

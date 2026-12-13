@@ -50,7 +50,7 @@ In Adminer the server is `db` (the container's name on the Docker network), not 
 docker compose exec users node -e "require('./src/index.js').handler({task:'grantRole',email:'me@mail.com',add:['admin']}).then(console.log)"
 ```
 
-Then log in again: roles are read into the token at login. Roles are `client` (every account), `promoter` and `admin`; the database rejects anything else. See [Roles and access](../README.md#roles-and-access).
+Then log in again: roles are read into the token at login. Roles are `client` (every account), `promoter`, `venue-manager` and `admin`; the database rejects anything else. See [Roles and access](../README.md#roles-and-access).
 
 ### What runs locally and what needs AWS
 

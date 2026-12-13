@@ -9,14 +9,14 @@
 import { b64urlEncode, decodeJwt, rolesFromClaims } from './jwt';
 import { JWT_AUDIENCE } from './config';
 
-// v4: roles are client / promoter / admin, as in the project diagram. Promoters request places (G5) for
-// their events, postpone them and follow their ratings; places have no owner and only admins add them.
+// v5: roles are client / promoter / venue-manager / admin. Promoters request places (G5) for their
+// events, postpone them and follow their ratings; venue managers own venues and add them (as in G5's API).
 // Older saved demo data is discarded (see getDb).
-const KEY = 'dcn-mock-db-v4';
-const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3'];
+const KEY = 'dcn-mock-db-v5';
+const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4'];
 const ISSUER = 'https://demo.gateway.local';
 /** Same list, order and rules as users-service/src/lib.js. */
-const ROLES = ['client', 'promoter', 'admin'];
+const ROLES = ['client', 'promoter', 'venue-manager', 'admin'];
 const normalizeRoles = (roles: string[]) => ROLES.filter((r) => r === 'client' || roles.includes(r));
 const DEMO_IP = '127.0.0.1';
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -60,6 +60,7 @@ interface Db {
 export const DEMO_ACCOUNTS = [
   { label: 'Client', email: 'client@demo.dev', password: 'demo-client-1' },
   { label: 'Promoter', email: 'promoter@demo.dev', password: 'demo-promoter-1' },
+  { label: 'Venue manager', email: 'venues@demo.dev', password: 'demo-venues-1' },
   { label: 'Admin', email: 'admin@demo.dev', password: 'demo-admin-1' },
 ];
 
@@ -91,15 +92,16 @@ async function seed(): Promise<Db> {
     user_id: uuid(), name, email, password_hash: await sha256(password), roles, disabled: false,
     created_at: daysFromNow(-joinedDaysAgo, 10), updated_at: daysFromNow(-joinedDaysAgo, 10),
   });
-  const [client, promoter, admin, visitor] = await Promise.all([
+  const [client, promoter, venueMgr, admin, visitor] = await Promise.all([
     mk('Alex Client', DEMO_ACCOUNTS[0].email, DEMO_ACCOUNTS[0].password, ['client'], 40),
     mk('Paula Promoter', DEMO_ACCOUNTS[1].email, DEMO_ACCOUNTS[1].password, ['client', 'promoter'], 60),
-    mk('Ada Admin', DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, ['client', 'admin'], 90),
+    mk('Vera Venues', DEMO_ACCOUNTS[2].email, DEMO_ACCOUNTS[2].password, ['client', 'venue-manager'], 70),
+    mk('Ada Admin', DEMO_ACCOUNTS[3].email, DEMO_ACCOUNTS[3].password, ['client', 'admin'], 90),
     mk('Vic Visitor', 'vic@demo.dev', 'demo-visitor-1', ['client'], 12),
   ]);
-  // Places (G5): kind of space, rooms, seats and daily cost. They have no owner; admins add them.
+  // Places (G5): kind of space, rooms, seats and daily cost. Each is owned by the venue manager who added it.
   const place = (name: string, city: string, kind: string, rooms: number, capacity: number, cost: number, status = 'active'): Row => ({
-    venue_id: uuid(), name, city, kind, rooms, capacity, cost_per_day: cost, currency: 'EUR', status,
+    venue_id: uuid(), name, city, kind, rooms, capacity, cost_per_day: cost, currency: 'EUR', status, manager_id: venueMgr.user_id,
   });
   const venues: Row[] = [
     place('Coliseu do Porto', 'Porto', 'theatre', 1, 3000, 4200),
@@ -166,7 +168,7 @@ async function seed(): Promise<Db> {
     entry(6, 2, 'auth.login', client, client),
   ];
   return {
-    users: [client, promoter, admin, visitor], events, venues, reviews, venueCharges,
+    users: [client, promoter, venueMgr, admin, visitor], events, venues, reviews, venueCharges,
     reservations: [], tickets: [], invoices: [], payments: [], audit,
   };
 }
@@ -414,7 +416,10 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
           new_24h: db.users.filter((x) => Date.parse(x.created_at) > dayAgo).length,
           new_7d: db.users.filter((x) => Date.parse(x.created_at) > Date.now() - 7 * 864e5).length,
         },
-        roles: { client: db.users.length, promoter: db.users.filter((x) => x.roles.includes('promoter')).length, admin: activeAdmins().length },
+        roles: {
+          client: db.users.length, promoter: db.users.filter((x) => x.roles.includes('promoter')).length,
+          'venue-manager': db.users.filter((x) => x.roles.includes('venue-manager')).length, admin: activeAdmins().length,
+        },
         sign_ins_24h: {
           succeeded: recent.filter((e) => e.action === 'auth.login').length,
           failed: recent.filter((e) => e.action === 'auth.login_failed').length,
@@ -668,7 +673,8 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
       .map((v) => ({ ...v, ...ratingOf(db.reviews.filter((r) => r.venue_id === v.venue_id)) })));
   }
   if (path === '/venues' && method === 'POST') {
-    if (!currentAdmin()) return problem(403, 'Forbidden', 'admin role required');
+    // As in G5's API: a venue manager submits a venue and becomes its owner. Admins have no say in Places.
+    if (!has('venue-manager')) return problem(403, 'Forbidden', 'venue-manager role required');
     const b = body as Row;
     if (!isStr(b.name, 200)) return problem(400, 'Bad Request', 'name is required');
     if (!isStr(b.city, 100)) return problem(400, 'Bad Request', 'city is required');
@@ -676,7 +682,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     if (!Number.isInteger(capacity) || capacity < 1) return problem(400, 'Bad Request', 'capacity must be a whole number above 0');
     const v: Row = {
       venue_id: uuid(), name: b.name.trim(), city: b.city.trim(), kind: isStr(b.kind, 50) ? b.kind : 'other', rooms: Math.max(1, Number(b.rooms) || 1),
-      capacity, cost_per_day: Math.max(0, Number(b.cost_per_day) || 0), currency: 'EUR', status: 'active',
+      capacity, cost_per_day: Math.max(0, Number(b.cost_per_day) || 0), currency: 'EUR', status: 'active', manager_id: caller.id,
     };
     db.venues.push(v);
     save(db);

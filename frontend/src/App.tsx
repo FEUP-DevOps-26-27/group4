@@ -89,7 +89,7 @@ export default function App() {
               <Route path="profile" element={<RequireAuth><ProfilePage /></RequireAuth>} />
               <Route path="studio" element={<RequireAuth roles={['promoter']}><EventStudioPage /></RequireAuth>} />
               <Route path="promoter" element={<Navigate to="/studio" replace />} />
-              <Route path="venues" element={<RequireAuth roles={['promoter', 'admin']}><VenuesPage /></RequireAuth>} />
+              <Route path="venues" element={<RequireAuth roles={['promoter', 'venue-manager', 'admin']}><VenuesPage /></RequireAuth>} />
               {/* Admin area. The pages only hide what you cannot use: the Users service and the other
                   services enforce every rule themselves. */}
               <Route path="admin" element={<Navigate to="/admin/users" replace />} />

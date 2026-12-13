@@ -33,7 +33,7 @@ export interface AuditPage {
 
 export interface AdminStats {
   users: { total: number; active: number; disabled: number; new_24h: number; new_7d: number };
-  roles: { client: number; promoter: number; admin: number };
+  roles: { client: number; promoter: number; 'venue-manager': number; admin: number };
   sign_ins_24h: { succeeded: number; failed: number };
 }
 

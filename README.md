@@ -31,7 +31,7 @@ $env:G5_URL="http://host.docker.internal:4005"; docker compose up -d  # PowerShe
 
 **Signing in** returns `{ "access_token": "<JWT>", "token_type": "Bearer", "expires_in": 3600 }`. Send the token as `Authorization: Bearer <JWT>`.
 
-**Give an account a role** (accounts start as `client`). Use `promoter` or `admin`, then sign in again to get a token with the new role:
+**Give an account a role** (accounts start as `client`). Use `promoter`, `venue-manager` or `admin`, then sign in again to get a token with the new role:
 
 ```bash
 docker compose exec users node -e "require('./src/index.js').handler({task:'grantRole',email:'you@example.org',add:['promoter']}).then(console.log)"
@@ -77,18 +77,18 @@ What works against the real backend:
 
 ## Roles and access
 
-People who are not signed in are **guests**. Every account has **client**; an admin can add **promoter** and **admin** on top. Promoters are the people who run events, as in the project diagram and requirements. (This role used to be called `venue-manager`. Accounts that had it became promoters automatically, and the old name is now rejected.)
+People who are not signed in are **guests**. Every account has **client**; an admin can add **promoter**, **venue-manager** and **admin** on top, in any combination. Promoters run events; venue managers own venues in Places (G5). The roles live in our Users service and travel in the token; what each role may do in a service is checked by the group that owns it.
 
-| | Guest | Client | Promoter | Admin |
-|---|---|---|---|---|
-| Browse events, sign up, sign in | ✓ | ✓ | ✓ | ✓ |
-| Own profile, tickets, billing, reviews | | ✓ | ✓ | ✓ |
-| Event studio: request places, publish, postpone and cancel own events, see their ratings and reviews | | | ✓ | |
-| Venues: browse places with their ratings, and their reviews on request | | | ✓ | ✓ |
-| Venues: add places | | | | ✓ |
-| Venue charges: what you owe for the rooms you booked (admins see all) | | | ✓ | ✓ |
-| Users: search accounts, grant promoter/admin, suspend | | | | ✓ |
-| Activity log, system status, API console | | | | ✓ |
+| | Guest | Client | Promoter | Venue manager | Admin |
+|---|---|---|---|---|---|
+| Browse events, sign up, sign in | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Own profile, tickets, billing, reviews | | ✓ | ✓ | ✓ | ✓ |
+| Event studio: request places, publish, postpone and cancel own events, see their ratings and reviews | | | ✓ | | |
+| Venues: browse places with their ratings, and their reviews on request | | | ✓ | ✓ | ✓ |
+| Venues: add their own places (G5 checks the `venue-manager` role) | | | | ✓ | |
+| Venue charges: what you owe for the rooms you booked (admins see all) | | | ✓ | | ✓ |
+| Users: search accounts, grant promoter/venue-manager/admin, suspend | | | | | ✓ |
+| Activity log, system status, API console | | | | | ✓ |
 
 ### What promoters do, and what the frontend expects from the other groups
 
@@ -104,7 +104,7 @@ These follow the requirements ("as a promoter…") and the project diagram. The 
 | Cancel an event | `DELETE /events/{id}` | G2 |
 | See what they owe for rooms | `GET /venue-charges`: promoters get only their own | G3 Billing |
 
-- **Places have no owner.** Neither the requirements nor the diagram gives places an owner or manager, so promoters do not add them. Only admins do: `POST /venues` `{ name, city, kind, rooms, capacity, cost_per_day }`, and G5 must check for `admin` in the token. G5 can also load its catalogue at start-up.
+- **Venue managers own places.** G5's API gives every venue a `venueManagerId`: a venue manager submits it with `POST /venues` and only they can change, unlist, remove it or manage its bookings. G4 only stores the `venue-manager` role, puts it in the token and lets an admin grant it.
 - **Place ratings come from event reviews.** G1 stores the event's place with each review (it learns the place from the "event ended" message), so `GET /reviews?venue_id=` works. G5 can work out `rating` by reading G1's `reviews` exchange, and G2 can do the same for its events.
 
 - The rules are enforced by the services, not by the frontend: the Users service checks them for `/admin/*` and role changes, and other groups' services must verify the token and check its `roles` claim for theirs (the Gateway sends them no `X-User-*` headers). The frontend only hides what you cannot use.

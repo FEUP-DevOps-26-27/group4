@@ -423,9 +423,9 @@ describe('PATCH /users/{userId}/roles (admin only)', () => {
     expect((await setRoles(ID, ['root'])).status).toBe(400);
   });
 
-  test('400 for the retired venue-manager role', async () => {
+  test('400 for an unknown role', async () => {
     callerIsAdmin();
-    expect((await setRoles(ID, ['client', 'venue-manager'])).status).toBe(400);
+    expect((await setRoles(ID, ['client', 'organizer'])).status).toBe(400);
   });
 
   test('400 when roles is not a list', async () => {
@@ -462,6 +462,16 @@ describe('PATCH /users/{userId}/roles (admin only)', () => {
       action: 'admin.roles_changed', actor: { user_id: OTHER_ID }, target: { user_id: ID },
       details: { before: ['client'], after: ['client', 'promoter'] },
     });
+  });
+
+  test('200 grants promoter and venue-manager together, in canonical order', async () => {
+    callerIsAdmin();
+    activeAdmins(OTHER_ID);
+    mockQuery.mockResolvedValueOnce({ rows: [dbUser()] }); // target, locked
+    mockQuery.mockResolvedValueOnce({ rows: [dbUser({ roles: ['client', 'promoter', 'venue-manager'] })] }); // UPDATE
+    const res = await setRoles(ID, ['venue-manager', 'promoter']);
+    expect(res.status).toBe(200);
+    expect(mockQuery.mock.calls[3][1]).toEqual([ID, ['client', 'promoter', 'venue-manager']]);
   });
 
   test('an empty list leaves only client', async () => {
@@ -612,7 +622,7 @@ describe('GET /admin/users', () => {
   });
 
   test.each([
-    ['an unknown role', '?role=venue-manager'],
+    ['an unknown role', '?role=organizer'],
     ['an unknown status', '?status=banned'],
     ['a search text over 200 characters', `?q=${'x'.repeat(201)}`],
   ])('400 for %s', async (_label, query) => {
@@ -713,13 +723,13 @@ describe('GET /admin/audit', () => {
 describe('GET /admin/stats', () => {
   test('200 with account, role and sign-in counts', async () => {
     callerIsAdmin();
-    mockQuery.mockResolvedValueOnce({ rows: [{ total: 10, disabled: 2, promoters: 3, admins: 1, new_24h: 1, new_7d: 4 }] });
+    mockQuery.mockResolvedValueOnce({ rows: [{ total: 10, disabled: 2, promoters: 3, venue_managers: 2, admins: 1, new_24h: 1, new_7d: 4 }] });
     mockQuery.mockResolvedValueOnce({ rows: [{ logins: 5, failed: 2 }] });
     const res = await request(api).get('/admin/stats').set(ADMIN);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       users: { total: 10, active: 8, disabled: 2, new_24h: 1, new_7d: 4 },
-      roles: { client: 10, promoter: 3, admin: 1 },
+      roles: { client: 10, promoter: 3, 'venue-manager': 2, admin: 1 },
       sign_ins_24h: { succeeded: 5, failed: 2 },
     });
   });
