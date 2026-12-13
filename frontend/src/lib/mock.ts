@@ -2,9 +2,8 @@
  * In-browser demo backend, used when no VITE_API_URL is configured.
  *
  * The Users routes copy the real service (users-service/src/app.js): same validation, status codes and
- * problem+json bodies. Events (G2), ticket types and reservations (G3 Ticketing), reviews (G1) and
- * venues (G5) follow those groups' published APIs; tickets, returns and billing still follow our earlier
- * proposal for G3.
+ * problem+json bodies. Events (G2), tickets and billing (G3), reviews (G1) and venues (G5) follow those
+ * groups' published APIs. G3's payment provider is a test one: a token starting with "tok_decline" is refused.
  * State is kept in localStorage so it survives reloads; "Reset demo data" on the System page clears it.
  */
 import { b64urlEncode, decodeJwt, rolesFromClaims } from './jwt';
@@ -15,9 +14,10 @@ import { CATEGORIES, STATUSES, validNif } from './events';
 // v9: events follow G2's event-service.yaml (DRAFT → place → PUBLISHED → COMPLETED or CANCELLED) and
 // promoters register with G2's promoter service. Ticket types and prices live in G3 (ticketing
 // openapi.json): the promoter sets them, attendees reserve. Venues and bookings follow G5's openapi.yaml;
-// G2 books the place for the event's days. Reviews follow G1. Older saved demo data is discarded (see getDb).
-const KEY = 'dcn-mock-db-v9';
-const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4', 'dcn-mock-db-v5', 'dcn-mock-db-v6', 'dcn-mock-db-v7', 'dcn-mock-db-v8'];
+// G2 books the place for the event's days. Reviews follow G1. v10: tickets, payments, invoices (with
+// credit notes) and venue charges follow G3's APIs. Older saved demo data is discarded (see getDb).
+const KEY = 'dcn-mock-db-v10';
+const OLD_KEYS = ['dcn-mock-db-v1', 'dcn-mock-db-v2', 'dcn-mock-db-v3', 'dcn-mock-db-v4', 'dcn-mock-db-v5', 'dcn-mock-db-v6', 'dcn-mock-db-v7', 'dcn-mock-db-v8', 'dcn-mock-db-v9'];
 const ISSUER = 'https://demo.gateway.local';
 /** Same list, order and rules as users-service/src/lib.js. */
 const ROLES = ['client', 'promoter', 'venue-manager', 'admin'];
@@ -115,6 +115,8 @@ function completeEnded(db: Db) {
   for (const e of db.events) {
     if (e.status === 'PUBLISHED' && concluded(e)) {
       e.status = 'COMPLETED';
+      // G3 hears EventCompleted: the event's valid tickets become EXPIRED.
+      for (const t of db.tickets) if (t.eventId === e.eventId && t.status === 'VALID') t.status = 'EXPIRED';
       changed = true;
     }
   }
@@ -124,6 +126,132 @@ function completeEnded(db: Db) {
 const typesOf = (db: { ticketTypes: Row[] }, eventId: unknown) => db.ticketTypes.filter((t) => t.eventId === eventId);
 const takenOf = (t: Row) => Number(t.sold) - Number(t.returned) + Number(t.held);
 const availableOf = (t: Row) => Math.max(0, Number(t.quantity) - takenOf(t));
+
+// ---------------- Tickets and billing (G3) ----------------
+const HOLD_MS = 10 * 60e3;
+const RETURN_WINDOW_MS = 48 * 3600e3;
+const pick = (r: Row, fields: string[]) => Object.fromEntries(fields.map((k) => [k, r[k] ?? null]));
+const RESERVATION_FIELDS = ['reservationId', 'eventId', 'status', 'expiresAt', 'items', 'total', 'currency', 'ticketIds'];
+const PAYMENT_FIELDS = ['paymentId', 'purpose', 'reservationId', 'chargeId', 'status', 'amount', 'amountRefunded', 'currency', 'invoiceId', 'createdAt'];
+const INVOICE_FIELDS = ['invoiceId', 'number', 'type', 'purpose', 'relatesTo', 'paymentId', 'refundId', 'billingDetails', 'total', 'currency', 'issuedAt'];
+const CHARGE_FIELDS = ['chargeId', 'bookingId', 'eventId', 'lastDay', 'amount', 'credit', 'amountDue', 'status', 'replacesChargeId', 'createdAt'];
+/** A ticket as G3 returns it: with its event, venue and ticket type. */
+function ticketView(db: Db, t: Row) {
+  const e = db.events.find((x) => x.eventId === t.eventId) ?? {};
+  const v = db.venues.find((x) => x.id === e.placeId);
+  const a = v?.address as Row | undefined;
+  const tt = db.ticketTypes.find((x) => x.ticketTypeId === t.ticketTypeId);
+  return {
+    ticketId: t.ticketId, reservationId: t.reservationId, status: t.status,
+    event: { eventId: t.eventId, title: e.title ?? '', startDateTime: e.startDateTime ?? null, endDateTime: e.endDateTime ?? null },
+    venue: { placeId: e.placeId ?? null, name: v?.name ?? e.placeName ?? null, address: a ? `${a.street}, ${a.postalCode} ${a.city}` : null, city: a?.city ?? e.city ?? null },
+    ticketType: { ticketTypeId: t.ticketTypeId, name: tt?.name ?? '' },
+    price: t.price, currency: 'EUR',
+  };
+}
+/** Gives a reservation's held tickets back to their ticket types. */
+function releaseHold(db: Db, r: Row) {
+  for (const i of r.items as Row[]) {
+    const t = db.ticketTypes.find((x) => x.ticketTypeId === i.ticketTypeId);
+    if (t) t.held = Math.max(0, Number(t.held) - Number(i.quantity));
+  }
+}
+/** G3's jobs: holds end after 10 minutes, and unpaid venue charges expire after the booking's last day. */
+function expireHolds(db: Db) {
+  let changed = false;
+  for (const r of db.reservations) {
+    if (r.status !== 'HELD' || new Date(String(r.expiresAt)).getTime() > Date.now()) continue;
+    releaseHold(db, r);
+    r.status = 'EXPIRED';
+    changed = true;
+  }
+  for (const c of db.venueCharges) {
+    if (c.status === 'PENDING' && String(c.lastDay) < todayDay()) {
+      c.status = 'EXPIRED';
+      changed = true;
+    }
+  }
+  return changed;
+}
+/** G3 Billing numbers invoices (FT) and credit notes (NC) by year. */
+function issueInvoice(db: Db, f: { userId: unknown; type: 'INVOICE' | 'CREDIT_NOTE'; purpose: 'TICKETS' | 'VENUE_RENTAL'; relatesTo?: unknown; paymentId: unknown; refundId?: unknown; billingDetails: unknown; total: string }, at = new Date().toISOString()) {
+  const n = db.invoices.filter((i) => i.type === f.type).length + 1;
+  const inv: Row = {
+    invoiceId: uuid(), number: `${f.type === 'INVOICE' ? 'FT' : 'NC'} ${new Date(at).getFullYear()}/${String(n).padStart(4, '0')}`,
+    type: f.type, purpose: f.purpose, relatesTo: f.relatesTo ?? null, paymentId: f.paymentId, refundId: f.refundId ?? null,
+    billingDetails: f.billingDetails, total: f.total, currency: 'EUR', issuedAt: at, userId: f.userId,
+  };
+  db.invoices.push(inv);
+  return inv;
+}
+/** Refunds one ticket: the payment's refunded amount grows and a credit note is issued against its invoice. */
+function refundTicket(db: Db, t: Row) {
+  const pay = db.payments.find((p) => p.reservationId === t.reservationId && p.purpose === 'TICKETS');
+  if (!pay) return;
+  pay.amountRefunded = toAmount(Number(pay.amountRefunded) + Number(t.price));
+  const inv = db.invoices.find((i) => i.invoiceId === pay.invoiceId);
+  issueInvoice(db, {
+    userId: t.userId, type: 'CREDIT_NOTE', purpose: 'TICKETS', relatesTo: pay.invoiceId, paymentId: pay.paymentId,
+    refundId: uuid(), billingDetails: inv?.billingDetails ?? null, total: String(t.price),
+  });
+}
+/** G3 hears EventCancelled: the event's valid tickets are cancelled and refunded, and open holds end. */
+function cancelEventTickets(db: Db, eventId: unknown) {
+  for (const t of db.tickets) {
+    if (t.eventId === eventId && t.status === 'VALID') {
+      t.status = 'CANCELLED';
+      refundTicket(db, t);
+    }
+  }
+  for (const r of db.reservations) {
+    if (r.eventId === eventId && r.status === 'HELD') {
+      releaseHold(db, r);
+      r.status = 'CANCELLED';
+    }
+  }
+}
+/**
+ * G3 Billing hears of a booking (from G5) and charges the promoter for it. A rebooking replaces the
+ * event's earlier charge; what was already paid for that one counts as credit.
+ */
+function chargeBooking(db: Db, e: Row, booking: Row) {
+  const prev = db.venueCharges.find((c) => c.eventId === e.eventId && (c.status === 'PENDING' || c.status === 'PAID'));
+  const credit = prev?.status === 'PAID' ? Number(prev.amount) : 0;
+  if (prev) prev.status = 'REPLACED';
+  const amount = Number(booking.amount);
+  const due = Math.max(0, amount - credit);
+  db.venueCharges.push({
+    chargeId: uuid(), promoterId: e.promoterId, bookingId: booking.id, eventId: e.eventId, lastDay: booking.lastDay,
+    amount: toAmount(amount), credit: toAmount(Math.min(credit, amount)), amountDue: toAmount(due),
+    status: due === 0 ? 'PAID' : 'PENDING', replacesChargeId: prev?.chargeId ?? null, createdAt: new Date().toISOString(),
+  });
+}
+/** The booking was cancelled: an unpaid charge for the event is cancelled. */
+function cancelCharges(db: Db, eventId: unknown) {
+  for (const c of db.venueCharges) if (c.eventId === eventId && c.status === 'PENDING') c.status = 'CANCELLED';
+}
+/** A one-page PDF with some lines of text (G3 serves invoices as PDFs). */
+function pdfOf(lines: string[]) {
+  const ascii = (x: string) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '?').replace(/[\\()]/g, (c) => '\\' + c);
+  const content = `BT /F1 12 Tf 50 790 Td 18 TL ${lines.map((l) => `(${ascii(l)}) '`).join(' ')} ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  ];
+  let out = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  objects.forEach((o, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return new TextEncoder().encode(out);
+}
 const daysFromNow = (d: number, hour = 20) => {
   const t = new Date();
   t.setDate(t.getDate() + d);
@@ -237,46 +365,69 @@ async function seed(): Promise<Db> {
     review(techDay, client, 'VENUE', 4, 'The smaller rooms filled up fast.', 44),
     review(techDay, visitor, 'EVENT', 3, 'Good talks, but too few seats in the workshops.', 44),
   ].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  // The client's tickets: two paid ones for an upcoming theatre show (to try returning one) and one for an
-  // ended concert they have not reviewed yet (to try reviewing). Tickets, reservations and invoices keep
-  // the earlier G3 proposal's shape, which the wallet and billing pages read.
+  // The client's tickets, in G3's format: two paid ones for an upcoming theatre show (to try returning one)
+  // and one for an ended concert they have not reviewed yet (to try reviewing). Each purchase is a
+  // confirmed reservation, its payment and its invoice.
   const reservations: Row[] = [];
   const tickets: Row[] = [];
   const invoices: Row[] = [];
   const payments: Row[] = [];
+  let invoiceNo = 0;
+  const invoice = (userId: string, purpose: string, paymentId: string, billingDetails: Row, total: string, at: string): Row => {
+    const inv: Row = {
+      invoiceId: uuid(), number: `FT ${new Date(at).getFullYear()}/${String(++invoiceNo).padStart(4, '0')}`, type: 'INVOICE', purpose,
+      relatesTo: null, paymentId, refundId: null, billingDetails, total, currency: 'EUR', issuedAt: at, userId,
+    };
+    invoices.push(inv);
+    return inv;
+  };
+  const clientBilling = { name: client.name, address: 'Rua de Santa Catarina 100, 4000-450 Porto' };
   const buy = (e: Row, name: string, qty: number, daysAgo: number) => {
     const tt = ticketTypes.find((t) => t.eventId === e.eventId && t.name === name)!;
     tt.sold = Number(tt.sold) + qty;
-    const price = Number(tt.price);
-    const r: Row = {
-      reservation_id: uuid(), event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime, section: name, quantity: qty,
-      total: qty * price, currency: 'EUR', status: 'confirmed', created_at: daysFromNow(-daysAgo, 10), user_id: client.user_id,
+    const at = daysFromNow(-daysAgo, 10);
+    const price = toAmount(Number(tt.price));
+    const total = toAmount(qty * Number(tt.price));
+    const reservationId = uuid();
+    const ticketIds = Array.from({ length: qty }, () => uuid());
+    reservations.push({
+      reservationId, userId: client.user_id, eventId: e.eventId, status: 'CONFIRMED', expiresAt: new Date(new Date(at).getTime() + HOLD_MS).toISOString(),
+      items: [{ ticketTypeId: tt.ticketTypeId, quantity: qty, unitPrice: price }], total, currency: 'EUR', ticketIds, createdAt: at,
+    });
+    for (const ticketId of ticketIds) {
+      tickets.push({ ticketId, reservationId, userId: client.user_id, eventId: e.eventId, ticketTypeId: tt.ticketTypeId, status: e.status === 'COMPLETED' ? 'EXPIRED' : 'VALID', price });
+    }
+    const paymentId = uuid();
+    const inv = invoice(client.user_id, 'TICKETS', paymentId, clientBilling, total, at);
+    payments.push({
+      paymentId, userId: client.user_id, purpose: 'TICKETS', reservationId, chargeId: null, status: 'CAPTURED',
+      amount: total, amountRefunded: '0.00', currency: 'EUR', invoiceId: inv.invoiceId, createdAt: at,
+    });
+  };
+  buy(strings, GENERAL, 1, 20);
+  buy(events[6], 'Balcão', 2, 5);
+  // G3 Billing: what the promoter owes for the places G2 booked (the amount of G5's booking). One is
+  // unpaid, one paid.
+  const promoterBilling = { name: promoter.name, taxNumber: '501964843', address: 'Avenida dos Aliados 1, 4000-064 Porto' };
+  const charge = (e: Row, paidDaysAgo: number | null): Row => {
+    const b = bookings.find((x) => x.id === e.bookingId)!;
+    const amount = toAmount(Number(b.amount));
+    const c: Row = {
+      chargeId: uuid(), promoterId: e.promoterId, bookingId: b.id, eventId: e.eventId, lastDay: b.lastDay, amount, credit: '0.00',
+      amountDue: amount, status: paidDaysAgo === null ? 'PENDING' : 'PAID', replacesChargeId: null, createdAt: daysFromNow(-30, 9),
     };
-    reservations.push(r);
-    for (let i = 0; i < qty; i++) {
-      tickets.push({
-        ticket_id: uuid(), reservation_id: r.reservation_id, event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime,
-        section: name, price, currency: 'EUR', seat: `${name.slice(0, 2).toUpperCase()}-${110 + i}`, status: 'valid', user_id: client.user_id,
+    if (paidDaysAgo !== null) {
+      const at = daysFromNow(-paidDaysAgo, 9);
+      const paymentId = uuid();
+      const inv = invoice(promoter.user_id, 'VENUE_RENTAL', paymentId, promoterBilling, amount, at);
+      payments.push({
+        paymentId, userId: promoter.user_id, purpose: 'VENUE_RENTAL', reservationId: null, chargeId: c.chargeId, status: 'CAPTURED',
+        amount, amountRefunded: '0.00', currency: 'EUR', invoiceId: inv.invoiceId, createdAt: at,
       });
     }
-    const inv: Row = {
-      invoice_id: uuid(), reservation_id: r.reservation_id, description: `${qty} × ${e.title} (${name})`, amount: r.total,
-      currency: 'EUR', status: 'paid', issued_at: r.created_at, user_id: client.user_id,
-    };
-    invoices.push(inv);
-    payments.push({ payment_id: uuid(), invoice_id: inv.invoice_id, amount: r.total, currency: 'EUR', method: 'card', status: 'succeeded', paid_at: r.created_at, user_id: client.user_id });
+    return c;
   };
-  buy(events[6], 'Balcão', 2, 5);
-  buy(strings, GENERAL, 1, 20);
-  // G3 Billing: what promoters owe for the venues they booked (the amount of G5's booking).
-  const charge = (e: Row, status: string, dueDays: number): Row => {
-    const b = bookings.find((x) => x.id === e.bookingId)!;
-    return {
-      charge_id: uuid(), venue_id: b.venueId, venue_name: e.placeName, event_id: e.eventId, booking_id: b.id, description: `Venue booking — ${e.title}`,
-      amount: Number(b.amount), currency: 'EUR', status, due_date: daysFromNow(dueDays, 0), promoter_id: e.promoterId,
-    };
-  };
-  const venueCharges: Row[] = [charge(events[3], 'pending', 14), charge(events[0], 'paid', -3)];
+  const venueCharges: Row[] = [charge(events[3], null), charge(events[0], 3)];
   const entry = (id: number, days: number, action: string, actor: MockUser | null, target: MockUser, details: Row = {}): AuditRow => ({
     id, at: daysFromNow(-days, 11), action, actor_id: actor?.user_id ?? null, actor_email: actor?.email ?? null,
     target_id: target.user_id, target_email: target.email, ip: DEMO_IP, details,
@@ -545,7 +696,9 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
   // ---- Events (G2): the public reads ----
   // GET /events searches PUBLISHED events; GET /events/{id} is public too, except a DRAFT, which only its
   // promoter sees (the gateway passes the token along when there is one).
-  if (completeEnded(db)) save(db);
+  const completed = completeEnded(db);
+  const expired = expireHolds(db);
+  if (completed || expired) save(db);
   if (path === '/events' && method === 'GET') {
     const q = u.searchParams;
     const errors: Row[] = [];
@@ -755,18 +908,12 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
   };
   const capacityOf = (e: Row) => Number(db.venues.find((v) => v.id === e.placeId)?.capacity ?? 0);
   const daysOf = (start: unknown, end: unknown) => [localDay(String(start)), localDay(String(end))] as const;
-  /** G3 Billing's pending venue charge follows the event's booking (it hears of bookings from G5). */
-  const chargeFor = (e: Row, booking: Row) => {
-    const fields = { venue_id: booking.venueId, venue_name: e.placeName, booking_id: booking.id, amount: Number(booking.amount), due_date: e.startDateTime };
-    const ch = db.venueCharges.find((c) => c.event_id === e.eventId && c.status === 'pending');
-    if (ch) Object.assign(ch, fields);
-    else db.venueCharges.push({ charge_id: uuid(), event_id: e.eventId, description: `Venue booking — ${e.title}`, currency: 'EUR', status: 'pending', promoter_id: e.promoterId, ...fields });
-  };
+  /** G3 Billing charges the promoter for each booking (it hears of bookings from G5). */
+  const chargeFor = (e: Row, booking: Row) => chargeBooking(db, e, booking);
   /** G2 cancels the event's booking with G5 (DELETE /bookings/{id}), which frees its days. */
   const releaseBooking = (e: Row) => {
     db.bookings = db.bookings.filter((x) => !(x.id === e.bookingId && String(x.lastDay) >= todayDay()));
-    const ch = db.venueCharges.find((c) => c.event_id === e.eventId && c.status === 'pending');
-    if (ch) ch.status = 'void';
+    cancelCharges(db, e.eventId);
   };
 
   if (seg[0] === 'events') {
@@ -883,9 +1030,6 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
       }
       Object.assign(e, { startDateTime: start, endDateTime: end });
       if (booking) chargeFor(e, booking);
-      // Tickets and reservations (earlier G3 shape) carry the start time.
-      for (const t of db.tickets) if (t.event_id === e.eventId) t.starts_at = start;
-      for (const r of db.reservations) if (r.event_id === e.eventId) r.starts_at = start;
       save(db);
       return noContent();
     }
@@ -896,6 +1040,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
       releaseBooking(e);
       e.status = 'CANCELLED';
       e.cancelReason = String(body.reason).trim();
+      cancelEventTickets(db, e.eventId);
       save(db);
       return noContent();
     }
@@ -1013,9 +1158,21 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     }
     return problem(405, 'Method Not Allowed', `${method} ${path} is not supported`);
   }
-  if (path === '/reservations' && method === 'GET') return json(200, db.reservations.filter((r) => r.user_id === caller.id));
+  // G3's paging: page from 1, pageSize 1 to 100 (default 20).
+  const g3Paging = () => {
+    const q = u.searchParams;
+    const page = q.get('page') === null ? 1 : Number(q.get('page'));
+    const pageSize = q.get('pageSize') === null ? 20 : Number(q.get('pageSize'));
+    const ok = Number.isInteger(page) && page >= 1 && Number.isInteger(pageSize) && pageSize >= 1 && pageSize <= 100;
+    return { page, pageSize, ok };
+  };
+  const g3Page = (rows: Row[], page: number, pageSize: number, view: (r: Row) => unknown) =>
+    ({ items: rows.slice((page - 1) * pageSize, page * pageSize).map(view), page, pageSize, total: rows.length });
+  const badQuery = () => problem(400, 'Bad Request', 'page must be 1 or more and pageSize from 1 to 100');
+  const notYours = (what: string) => problem(403, 'Forbidden', `The ${what} belongs to another user`);
+
   if (path === '/reservations' && method === 'POST') {
-    // Body: { eventId, items: [{ ticketTypeId, quantity }] }. Answers G3's Reservation (HELD for 10 minutes).
+    // Body: { eventId, items: [{ ticketTypeId, quantity }] }. Holds the tickets for 10 minutes.
     const items = Array.isArray(body.items) ? (body.items as Row[]) : null;
     if (typeof body.eventId !== 'string' || !items || !items.length || items.some((i) => !i || typeof i.ticketTypeId !== 'string' || !Number.isInteger(i.quantity) || (i.quantity as number) < 1 || (i.quantity as number) > 10)) {
       return typedProblem(422, 'validation-error', 'Invalid reservation', 'eventId and items: [{ ticketTypeId, quantity 1–10 }]');
@@ -1029,94 +1186,193 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
     if (unknown) return typedProblem(422, 'validation-error', 'Invalid reservation', `No ticket type ${unknown.item.ticketTypeId} for this event`);
     const short = lines.find((l) => availableOf(l.type!) < Number(l.item.quantity));
     if (short) return typedProblem(409, 'not-enough-tickets', 'Not enough tickets', `Only ${availableOf(short.type!)} "${short.type!.name}" ticket(s) left`);
-    const now = new Date();
-    const reservationId = uuid();
-    const ticketIds: string[] = [];
     let total = 0;
     for (const { item, type } of lines) {
-      const t = type!;
-      const qty = Number(item.quantity);
-      const price = Number(t.price);
-      t.sold = Number(t.sold) + qty;
-      total += qty * price;
-      for (let i = 0; i < qty; i++) {
-        const ticket_id = uuid();
-        ticketIds.push(ticket_id);
-        db.tickets.push({
-          ticket_id, reservation_id: reservationId, event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime,
-          section: t.name, price, currency: 'EUR', seat: `${String(t.name).slice(0, 2).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`,
-          status: 'valid', user_id: caller.id,
-        });
-      }
+      type!.held = Number(type!.held) + Number(item.quantity);
+      total += Number(item.quantity) * Number(type!.price);
     }
-    const qty = lines.reduce((n, l) => n + Number(l.item.quantity), 0);
-    const names = lines.map((l) => l.type!.name).join(', ');
-    db.reservations.push({
-      reservation_id: reservationId, event_id: e.eventId, event_title: e.title, starts_at: e.startDateTime, section: names,
-      quantity: qty, total, currency: 'EUR', status: 'confirmed', created_at: now.toISOString(), user_id: caller.id,
-    });
-    db.invoices.push({
-      invoice_id: uuid(), reservation_id: reservationId, description: `${qty} × ${e.title} (${names})`,
-      amount: total, currency: 'EUR', status: 'due', issued_at: now.toISOString(), user_id: caller.id,
-    });
-    save(db);
-    return json(201, {
-      reservationId, eventId: e.eventId, status: 'HELD', expiresAt: new Date(now.getTime() + 10 * 60e3).toISOString(),
+    const now = new Date();
+    const r: Row = {
+      reservationId: uuid(), userId: caller.id, eventId: e.eventId, status: 'HELD', expiresAt: new Date(now.getTime() + HOLD_MS).toISOString(),
       items: lines.map(({ item, type }) => ({ ticketTypeId: type!.ticketTypeId, quantity: item.quantity, unitPrice: toAmount(Number(type!.price)) })),
-      total: toAmount(total), currency: 'EUR', ticketIds,
-    }, { location: `/reservations/${reservationId}` });
-  }
-  if (path === '/tickets' && method === 'GET') return json(200, db.tickets.filter((t) => t.user_id === caller.id));
-  // Return a ticket: POST /tickets/{id}/return. Allowed until the event starts (or any time if it was
-  // cancelled). The ticket goes back on sale and the price is refunded: G3 Billing refunds the payment, or
-  // lowers the invoice if it was not paid yet.
-  if (seg[0] === 'tickets' && seg.length === 3 && seg[2] === 'return' && method === 'POST') {
-    const t = db.tickets.find((x) => x.ticket_id === seg[1] && x.user_id === caller.id);
-    if (!t) return problem(404, 'Not Found', 'ticket not found');
-    if (t.status !== 'valid') return problem(409, 'Conflict', `the ticket is already ${t.status}`);
-    const e = db.events.find((x) => x.eventId === t.event_id);
-    if (e && e.status !== 'CANCELLED' && started(e)) return problem(409, 'Conflict', 'the event has already started');
-    t.status = 'returned';
-    t.returned_at = new Date().toISOString();
-    if (e && e.status !== 'CANCELLED') {
-      const tt = typesOf(db, e.eventId).find((x) => x.name === t.section);
-      if (tt) tt.returned = Number(tt.returned) + 1;
-    }
-    const amount = Number(t.price) || 0;
-    const inv = db.invoices.find((i) => i.reservation_id === t.reservation_id);
-    let refund: Row;
-    if (inv && inv.status === 'paid') {
-      refund = { payment_id: uuid(), invoice_id: inv.invoice_id, amount: -amount, currency: 'EUR', method: 'card', status: 'refunded', paid_at: t.returned_at, user_id: caller.id, description: `Refund — ${t.event_title} (${t.section})` };
-      db.payments.push(refund);
-    } else {
-      if (inv) {
-        inv.amount = Math.max(0, Number(inv.amount) - amount);
-        if (inv.amount === 0) inv.status = 'void';
-      }
-      refund = { invoice_id: inv?.invoice_id ?? null, amount, currency: 'EUR', status: 'invoice_reduced' };
-    }
+      total: toAmount(total), currency: 'EUR', ticketIds: [], createdAt: now.toISOString(),
+    };
+    db.reservations.push(r);
     save(db);
-    return json(200, { ticket: t, refund });
+    return json(201, pick(r, RESERVATION_FIELDS), { location: `/reservations/${r.reservationId}` });
+  }
+  if (seg[0] === 'reservations' && seg.length === 2 && (method === 'GET' || method === 'DELETE')) {
+    const r = db.reservations.find((x) => x.reservationId === seg[1]);
+    if (!r) return problem(404, 'Not Found', 'Unknown reservation');
+    if (r.userId !== caller.id) return notYours('reservation');
+    if (method === 'GET') return json(200, pick(r, RESERVATION_FIELDS));
+    if (r.status !== 'HELD') return typedProblem(409, 'reservation-not-held', 'Reservation not held', `The reservation is ${r.status}`);
+    releaseHold(db, r);
+    r.status = 'CANCELLED';
+    save(db);
+    return noContent();
+  }
+  if (path === '/tickets/me' && method === 'GET') {
+    const { page, pageSize, ok } = g3Paging();
+    if (!ok) return badQuery();
+    const eventId = u.searchParams.get('eventId');
+    const status = u.searchParams.get('status');
+    const startOf = (t: Row) => String(db.events.find((e) => e.eventId === t.eventId)?.startDateTime ?? '');
+    const rows = db.tickets
+      .filter((t) => t.userId === caller.id && (!eventId || t.eventId === eventId) && (!status || t.status === status))
+      .sort((a, b) => startOf(b).localeCompare(startOf(a)));
+    return json(200, g3Page(rows, page, pageSize, (t) => ticketView(db, t)));
+  }
+  if (seg[0] === 'tickets' && seg.length >= 2 && seg[1] !== 'me') {
+    const t = db.tickets.find((x) => x.ticketId === seg[1]);
+    if (seg.length === 2 && method === 'GET') {
+      if (!t) return problem(404, 'Not Found', 'Unknown ticket');
+      return t.userId === caller.id ? json(200, ticketView(db, t)) : notYours('ticket');
+    }
+    if (seg.length === 3 && seg[2] === 'return' && method === 'POST') {
+      // Up to 48 hours before the event; G3 Billing then refunds the price with a credit note.
+      if (!t) return problem(404, 'Not Found', 'Unknown ticket');
+      if (t.userId !== caller.id) return notYours('ticket');
+      if (t.status !== 'VALID') return typedProblem(409, 'ticket-not-valid', 'Ticket not valid', `The ticket is ${t.status}`);
+      const e = db.events.find((x) => x.eventId === t.eventId);
+      if (e && new Date(String(e.startDateTime)).getTime() - Date.now() <= RETURN_WINDOW_MS) {
+        return typedProblem(409, 'refund-window-closed', 'Refund window closed', 'Tickets can be returned up to 48 hours before the event starts');
+      }
+      t.status = 'RETURNED';
+      const tt = db.ticketTypes.find((x) => x.ticketTypeId === t.ticketTypeId);
+      if (tt) tt.returned = Number(tt.returned) + 1;
+      refundTicket(db, t);
+      save(db);
+      return json(202, ticketView(db, t));
+    }
   }
 
-  // ---- Billing (G3) ----
-  if (path === '/invoices' && method === 'GET') return json(200, db.invoices.filter((i) => i.user_id === caller.id));
-  if (path === '/payments' && method === 'GET') return json(200, db.payments.filter((p) => p.user_id === caller.id));
+  // ---- Billing (G3), as in G3's billing openapi.json ----
+  /** Billing details: name (1–200), address (1–500), taxNumber optional (1–50). Null when valid. */
+  const billingDetailsOf = (v: unknown): Row | null => {
+    const b = v as Row | null;
+    if (!b || typeof b !== 'object' || !isStr(b.name, 200) || !isStr(b.address, 500)) return null;
+    if (b.taxNumber !== undefined && !isStr(b.taxNumber, 50)) return null;
+    return { name: String(b.name).trim(), address: String(b.address).trim(), ...(b.taxNumber !== undefined && { taxNumber: String(b.taxNumber).trim() }) };
+  };
+  const idempotencyKey = req.headers.get('idempotency-key');
+  const replay = () => db.payments.find((p) => p.idempotencyKey === idempotencyKey && p.userId === caller.id);
+  const declined = () => typedProblem(402, 'payment-declined', 'Payment declined', 'The card was declined. Try another card.');
+  const checkPayBody = () => {
+    if (!idempotencyKey) return problem(400, 'Bad Request', 'the Idempotency-Key header is required');
+    if (typeof body.paymentToken !== 'string' || !body.paymentToken || body.paymentToken.length > 500 || !billingDetailsOf(body.billingDetails)) {
+      return problem(400, 'Bad Request', 'paymentToken and billingDetails { name, address, taxNumber? } are required');
+    }
+    return null;
+  };
+
   if (path === '/payments' && method === 'POST') {
-    const inv = db.invoices.find((i) => i.invoice_id === (body as Row).invoice_id && i.user_id === caller.id);
-    if (!inv) return problem(404, 'Not Found', 'invoice not found');
-    if (inv.status === 'paid') return problem(409, 'Conflict', 'invoice already paid');
-    inv.status = 'paid';
-    const p: Row = { payment_id: uuid(), invoice_id: inv.invoice_id, amount: inv.amount, currency: 'EUR', method: 'card', status: 'succeeded', paid_at: new Date().toISOString(), user_id: caller.id };
+    // Pays a HELD reservation. G3 authorises the amount, issues the tickets, captures it and invoices it.
+    const bad = checkPayBody();
+    if (bad) return bad;
+    const again = replay();
+    if (again) return json(202, pick(again, PAYMENT_FIELDS));
+    if (typeof body.reservationId !== 'string') return problem(400, 'Bad Request', 'reservationId is required');
+    const r = db.reservations.find((x) => x.reservationId === body.reservationId);
+    if (!r) return typedProblem(422, 'unknown-reservation', 'Unknown reservation');
+    if (r.userId !== caller.id) return notYours('reservation');
+    if (r.status === 'CONFIRMED') return typedProblem(409, 'reservation-already-paid', 'Reservation already paid');
+    if (r.status !== 'HELD') return typedProblem(409, 'reservation-not-held', 'Reservation not held', `The reservation is ${r.status}`);
+    if (String(body.paymentToken).startsWith('tok_decline')) return declined();
+    const at = new Date().toISOString();
+    const ticketIds: string[] = [];
+    for (const item of r.items as Row[]) {
+      const tt = db.ticketTypes.find((x) => x.ticketTypeId === item.ticketTypeId);
+      if (tt) {
+        tt.held = Math.max(0, Number(tt.held) - Number(item.quantity));
+        tt.sold = Number(tt.sold) + Number(item.quantity);
+      }
+      for (let i = 0; i < Number(item.quantity); i++) {
+        const ticketId = uuid();
+        ticketIds.push(ticketId);
+        db.tickets.push({ ticketId, reservationId: r.reservationId, userId: caller.id, eventId: r.eventId, ticketTypeId: item.ticketTypeId, status: 'VALID', price: item.unitPrice });
+      }
+    }
+    Object.assign(r, { status: 'CONFIRMED', ticketIds });
+    const paymentId = uuid();
+    const inv = issueInvoice(db, { userId: caller.id, type: 'INVOICE', purpose: 'TICKETS', paymentId, billingDetails: billingDetailsOf(body.billingDetails), total: String(r.total) }, at);
+    const p: Row = {
+      paymentId, userId: caller.id, idempotencyKey, purpose: 'TICKETS', reservationId: r.reservationId, chargeId: null, status: 'CAPTURED',
+      amount: r.total, amountRefunded: '0.00', currency: 'EUR', invoiceId: inv.invoiceId, createdAt: at,
+    };
     db.payments.push(p);
     save(db);
-    return json(201, p);
+    return json(202, { ...pick(p, PAYMENT_FIELDS), status: 'AUTHORISED', invoiceId: null });
+  }
+  if (seg[0] === 'payments' && seg.length === 2 && method === 'GET') {
+    const p = db.payments.find((x) => x.paymentId === seg[1]);
+    if (!p) return problem(404, 'Not Found', 'Unknown payment');
+    return p.userId === caller.id ? json(200, pick(p, PAYMENT_FIELDS)) : notYours('payment');
+  }
+  if (path === '/invoices/me' && method === 'GET') {
+    const { page, pageSize, ok } = g3Paging();
+    if (!ok) return badQuery();
+    const type = u.searchParams.get('type');
+    const purpose = u.searchParams.get('purpose');
+    const rows = db.invoices
+      .filter((i) => i.userId === caller.id && (!type || i.type === type) && (!purpose || i.purpose === purpose))
+      .sort((a, b) => String(b.issuedAt).localeCompare(String(a.issuedAt)));
+    return json(200, g3Page(rows, page, pageSize, (i) => pick(i, INVOICE_FIELDS)));
+  }
+  if (seg[0] === 'invoices' && seg.length === 2 && method === 'GET') {
+    const inv = db.invoices.find((x) => x.invoiceId === seg[1]);
+    if (!inv) return problem(404, 'Not Found', 'Unknown invoice');
+    if (inv.userId !== caller.id) return notYours('invoice');
+    if ((req.headers.get('accept') ?? '').includes('application/pdf')) {
+      const b = inv.billingDetails as Row | null;
+      const pdf = pdfOf([
+        `${inv.type === 'INVOICE' ? 'Invoice' : 'Credit note'} ${inv.number}`, '',
+        `Issued: ${String(inv.issuedAt).slice(0, 10)}`,
+        `For: ${inv.purpose === 'TICKETS' ? 'Tickets' : 'Venue rental'}`,
+        `Billed to: ${b?.name ?? ''}`, `Address: ${b?.address ?? ''}`, ...(b?.taxNumber ? [`Tax number: ${b.taxNumber}`] : []), '',
+        `Total: EUR ${inv.total}`, '', 'Demo backend: not a real invoice.',
+      ]);
+      return new Response(pdf, { status: 200, headers: { 'content-type': 'application/pdf', 'x-demo-backend': 'true' } });
+    }
+    return json(200, pick(inv, INVOICE_FIELDS));
   }
   if (path === '/venue-charges' && method === 'GET') {
-    // Promoters see what they owe for the rooms they booked; admins see every charge.
-    if (has('admin')) return json(200, db.venueCharges);
-    if (!has('promoter')) return problem(403, 'Forbidden', 'promoter or admin role required');
-    return json(200, db.venueCharges.filter((c) => c.promoter_id === caller.id));
+    // A promoter sees their own charges; an admin sees all.
+    if (!has('promoter') && !has('admin')) return problem(403, 'Forbidden', 'Neither a promoter nor an admin');
+    const { page, pageSize, ok } = g3Paging();
+    if (!ok) return badQuery();
+    const eventId = u.searchParams.get('eventId');
+    const status = u.searchParams.get('status');
+    const rows = db.venueCharges
+      .filter((c) => (has('admin') || c.promoterId === caller.id) && (!eventId || c.eventId === eventId) && (!status || c.status === status))
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return json(200, g3Page(rows, page, pageSize, (c) => pick(c, CHARGE_FIELDS)));
+  }
+  if (seg[0] === 'venue-charges' && seg.length === 3 && seg[2] === 'payments' && method === 'POST') {
+    // Pays a venue charge at once and invoices it (G3 then tells Events).
+    const bad = checkPayBody();
+    if (bad) return bad;
+    const again = replay();
+    if (again) return json(201, pick(again, PAYMENT_FIELDS));
+    if (!has('promoter')) return problem(403, 'Forbidden', 'Not a promoter');
+    const c = db.venueCharges.find((x) => x.chargeId === seg[1]);
+    if (!c) return problem(404, 'Not Found', 'Unknown venue charge');
+    if (c.promoterId !== caller.id) return problem(403, 'Forbidden', 'Not the owner of the charge');
+    if (c.status === 'PAID') return typedProblem(409, 'charge-already-paid', 'Charge already paid');
+    if (c.status === 'EXPIRED') return typedProblem(409, 'charge-expired', 'Charge expired');
+    if (c.status !== 'PENDING') return typedProblem(409, 'charge-cancelled', 'Charge cancelled', `The charge is ${c.status}`);
+    if (String(body.paymentToken).startsWith('tok_decline')) return declined();
+    const at = new Date().toISOString();
+    const paymentId = uuid();
+    const inv = issueInvoice(db, { userId: caller.id, type: 'INVOICE', purpose: 'VENUE_RENTAL', paymentId, billingDetails: billingDetailsOf(body.billingDetails), total: String(c.amountDue) }, at);
+    const p: Row = {
+      paymentId, userId: caller.id, idempotencyKey, purpose: 'VENUE_RENTAL', reservationId: null, chargeId: c.chargeId, status: 'CAPTURED',
+      amount: c.amountDue, amountRefunded: '0.00', currency: 'EUR', invoiceId: inv.invoiceId, createdAt: at,
+    };
+    db.payments.push(p);
+    c.status = 'PAID';
+    save(db);
+    return json(201, pick(p, PAYMENT_FIELDS));
   }
 
   // ---- Places (G5), as in G5's openapi.yaml ----
@@ -1234,11 +1490,13 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
         if (e && (e.status === 'PUBLISHED' || e.status === 'DRAFT')) {
           // A draft just loses its place; a published event is cancelled.
           if (e.status === 'DRAFT') Object.assign(e, { placeId: null, placeName: null, city: null, bookingId: null });
-          else e.status = 'CANCELLED';
+          else {
+            e.status = 'CANCELLED';
+            cancelEventTickets(db, e.eventId);
+          }
           e.cancelReason = `The venue cancelled the booking${reason.trim() ? `: ${reason.trim()}` : ''}`;
         }
-        const ch = db.venueCharges.find((c) => c.booking_id === b.id && c.status === 'pending');
-        if (ch) ch.status = 'void';
+        for (const c of db.venueCharges) if (c.bookingId === b.id && c.status === 'PENDING') c.status = 'CANCELLED';
         save(db);
         return json(204, null);
       }
@@ -1314,7 +1572,7 @@ function g1Reviews(db: Db, req: Request, method: string, seg: string[], q: URLSe
     if (db.reviews.some((r) => r.eventId === e.eventId && r.target === body.target && r.userId === caller.id)) {
       return g1Problem(409, 'ALREADY_REVIEWED', 'Already reviewed');
     }
-    const attended = db.tickets.some((t) => t.user_id === caller.id && t.event_id === e.eventId && t.status !== 'returned');
+    const attended = db.tickets.some((t) => t.userId === caller.id && t.eventId === e.eventId && (t.status === 'VALID' || t.status === 'EXPIRED'));
     if (!attended) return g1Problem(403, 'NOT_ATTENDEE', 'Not an attendee');
     const r: Row = {
       reviewId: uuid(), eventId: e.eventId, target: body.target,

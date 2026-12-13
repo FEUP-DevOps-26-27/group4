@@ -17,8 +17,8 @@ interface Action {
 }
 const ACTIONS: Action[] = [
   { to: '/events', title: 'Discover events', text: 'Browse what’s on and reserve seats.', icon: CalendarDays },
-  { to: '/tickets', title: 'My tickets', text: 'Your tickets and reservations.', icon: Ticket },
-  { to: '/billing', title: 'Billing', text: 'Pay invoices and see receipts.', icon: CreditCard },
+  { to: '/tickets', title: 'My tickets', text: 'Your tickets: return them or review the event.', icon: Ticket },
+  { to: '/billing', title: 'Billing', text: 'Your invoices and refunds.', icon: CreditCard },
   { to: '/reviews', title: 'Reviews', text: 'See what attendees think.', icon: Star },
   { to: '/studio', title: 'Event studio', text: 'Publish and manage your events.', icon: CalendarPlus, roles: ['promoter'] },
   { to: '/venues', title: 'Venues', text: 'Venues for events, with their ratings and reviews.', icon: Building2, roles: ['promoter', 'venue-manager', 'admin'] },

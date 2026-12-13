@@ -1,56 +1,47 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { CreditCard, QrCode, Star, Ticket, Undo2 } from 'lucide-react';
+import { CreditCard, Download, FileText, QrCode, Star, Ticket, Undo2 } from 'lucide-react';
 import { ReviewForm, ReviewList } from '../components/Reviews';
-import { isConcluded } from '../lib/events';
-import { api, describeError } from '../lib/api';
+import { Checkout, type PayRequest } from '../components/Checkout';
+import { whenLabel } from '../lib/events';
+import { RETURN_WINDOW_HOURS, canReturn, money, ticketEnded, type G3Page, type G3Ticket, type Invoice, type VenueCharge } from '../lib/tickets';
+import { api, describeError, downloadBlob } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDate, formatMoney, shortId } from '../lib/format';
 import { useToast } from '../lib/toast';
-import { asList, useApi } from '../lib/useApi';
-import { ResourceView, RecordDrawer } from '../components/ResourceView';
+import { useApi } from '../lib/useApi';
 import { Button, Card, Drawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, Tabs, cx } from '../components/ui';
 
-type Row = Record<string, unknown>;
-const s = (v: unknown) => (v === undefined || v === null ? '' : String(v));
-
 // ---------------- My tickets (G3 Ticketing) ----------------
+// GET /tickets/me: the caller's tickets with their event and venue. A VALID ticket can be returned up to
+// 48 hours before the event (POST /tickets/{id}/return); G3 Billing then refunds it with a credit note.
+// After the event G3 marks the tickets EXPIRED; their holders can review the event and its venue (G1).
 export function TicketsPage() {
-  const [tab, setTab] = useState<'tickets' | 'reservations'>('tickets');
   return (
     <>
-      <PageHeader eyebrow="G3 Ticketing" title="My tickets" description="Your tickets and the reservations they came from." actions={<Link to="/events"><Button variant="secondary" icon={<Ticket className="size-4" />}>Find events</Button></Link>} />
-      <div className="mb-5">
-        <Tabs value={tab} onChange={setTab} items={[{ value: 'tickets', label: 'Tickets' }, { value: 'reservations', label: 'Reservations' }]} />
-      </div>
-      {tab === 'tickets' ? (
-        <TicketWallet />
-      ) : (
-        <ResourceView path="/reservations" owner="G3 Ticketing" emptyTitle="No reservations yet" emptyText="Reserve tickets from any event page." emptyAction={<Link to="/events"><Button size="sm">Browse events</Button></Link>} />
-      )}
+      <PageHeader eyebrow="G3 Ticketing" title="My tickets" description={`Your tickets. You can return one up to ${RETURN_WINDOW_HOURS} hours before the event, and review the events you went to.`} actions={<Link to="/events"><Button variant="secondary" icon={<Ticket className="size-4" />}>Find events</Button></Link>} />
+      <TicketWallet />
     </>
   );
 }
 
-function TicketWallet() {
-  const { data, error, loading, reload } = useApi<unknown>('/tickets');
-  const toast = useToast();
-  const [open, setOpen] = useState<Row | null>(null);
-  const [returning, setReturning] = useState<string | null>(null);
-  const [reviewing, setReviewing] = useState<Row | null>(null);
-  const rows = asList(data);
+const TICKET_PAGE = 100;
 
-  // Return a ticket before the event: the seat goes back on sale and the price is refunded
-  // (POST /tickets/{id}/return · G3 Ticketing, refund by G3 Billing).
-  async function giveBack(t: Row) {
-    const id = s(t.ticket_id ?? t.id);
-    const price = typeof t.price === 'number' ? formatMoney(t.price, s(t.currency) || 'EUR') : 'the ticket price';
-    if (!confirm(`Return your ticket for “${s(t.event_title ?? t.title)}”? You’ll get ${price} back.`)) return;
-    setReturning(id);
+function TicketWallet() {
+  const [page, setPage] = useState(1);
+  const { data, error, loading, reload } = useApi<G3Page<G3Ticket>>(`/tickets/me?page=${page}&pageSize=${TICKET_PAGE}`);
+  const toast = useToast();
+  const [returning, setReturning] = useState<string | null>(null);
+  const [reviewing, setReviewing] = useState<G3Ticket | null>(null);
+  const [now] = useState(() => Date.now());
+
+  async function giveBack(t: G3Ticket) {
+    const price = formatMoney(money(t.price), t.currency);
+    if (!confirm(`Return your ${t.ticketType.name} ticket for “${t.event.title}”? ${price} will be refunded.`)) return;
+    setReturning(t.ticketId);
     try {
-      const res = await api<{ refund?: Row }>('POST', `/tickets/${encodeURIComponent(id)}/return`);
-      const amount = typeof res?.refund?.amount === 'number' ? formatMoney(Math.abs(res.refund.amount), s(res.refund.currency) || 'EUR') : undefined;
-      toast({ tone: 'success', title: 'Ticket returned', detail: amount ? `${amount} refunded` : undefined });
+      await api('POST', `/tickets/${encodeURIComponent(t.ticketId)}/return`);
+      toast({ tone: 'success', title: 'Ticket returned', detail: `${price} will be refunded shortly; the credit note appears in Billing.` });
       reload();
     } catch (e) {
       const { title, detail } = describeError(e, 'G3 Ticketing');
@@ -64,52 +55,49 @@ function TicketWallet() {
     return <div className="grid gap-4 md:grid-cols-2">{[0, 1].map((i) => <Skeleton key={i} className="h-36" />)}</div>;
   }
   if (error) return <Card><ErrorState error={error} owner="G3 Ticketing" onRetry={reload} /></Card>;
-  if (!rows) return <ResourceView path="/tickets" owner="G3 Ticketing" emptyTitle="No tickets" />;
-  if (rows.length === 0) {
+  const items = Array.isArray(data?.items) ? data.items : [];
+  if (items.length === 0) {
     return (
       <Card>
         <EmptyState icon={<Ticket className="size-6" />} title="No tickets yet" action={<Link to="/events"><Button size="sm">Browse events</Button></Link>}>
-          Tickets show up here once a reservation is confirmed.
+          Tickets show up here once you’ve paid for a reservation.
         </EmptyState>
       </Card>
     );
   }
-  const when = (t: Row) => s(t.starts_at ?? t.event_date ?? t.date);
-  const isPast = (t: Row) => isConcluded(s(t.event_status) || null, when(t) || null);
-  const upcoming = rows.filter((t) => !isPast(t)).sort((a, b) => when(a).localeCompare(when(b)));
-  const past = rows.filter(isPast).sort((a, b) => when(b).localeCompare(when(a)));
+  const start = (t: G3Ticket) => t.event.startDateTime;
+  const upcoming = items.filter((t) => t.status === 'VALID' && !ticketEnded(t, now)).sort((a, b) => start(a).localeCompare(start(b)));
+  const past = items.filter((t) => (t.status === 'VALID' || t.status === 'EXPIRED') && ticketEnded(t, now)).sort((a, b) => start(b).localeCompare(start(a)));
+  const gone = items.filter((t) => t.status === 'RETURNED' || t.status === 'CANCELLED');
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / TICKET_PAGE));
 
-  const card = (t: Row, i: number) => {
-    const id = s(t.ticket_id ?? t.id ?? t.code);
-    const title = s(t.event_title ?? t.event_name ?? t.title ?? (t.event as Row | undefined)?.title) || 'Ticket';
-    const date = when(t);
-    const past = isPast(t);
-    const valid = /^(valid|active|issued|confirmed)$/i.test(s(t.status) || 'valid');
-    const eventId = s(t.event_id ?? (t.event as Row | undefined)?.event_id);
+  const card = (t: G3Ticket) => {
+    const ended = ticketEnded(t, now);
+    const active = t.status === 'VALID' || t.status === 'EXPIRED';
+    const where = [t.venue.name, t.venue.city].filter(Boolean).join(' · ');
     return (
-      <div key={id || i} className={cx('ticket-notch fade-in flex overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-ink-100', !valid && 'opacity-70')}>
+      <div key={t.ticketId} className={cx('ticket-notch fade-in flex overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-ink-100', !active && 'opacity-70')}>
         <div className="flex flex-1 flex-col p-5">
-          <button onClick={() => setOpen(t)} className="text-left">
-            <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">{!valid ? s(t.status) : past ? 'Past event' : 'Admit one'}</p>
-            <h3 className="mt-1 text-lg font-semibold leading-snug text-ink-900 hover:underline">{title}</h3>
-            {date && <p className="mt-1 text-sm text-ink-500">{formatDate(date)}</p>}
-          </button>
+          <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">{!active ? t.status.toLowerCase() : ended ? 'Past event' : 'Admit one'}</p>
+          <Link to={`/events?event=${encodeURIComponent(t.event.eventId)}`} className="mt-1 text-lg font-semibold leading-snug text-ink-900 hover:underline">{t.event.title}</Link>
+          <p className="mt-1 text-sm text-ink-500">{whenLabel(t.event)}</p>
+          {where && <p className="text-sm text-ink-500">{where}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-medium text-ink-500">
-            {t.status !== undefined && <StatusBadge value={s(t.status)} />}
-            {t.section !== undefined && <span>{s(t.section)}</span>}
-            {t.seat !== undefined && <span>Seat {s(t.seat)}</span>}
-            {typeof t.price === 'number' && <span>{formatMoney(t.price, s(t.currency) || 'EUR')}</span>}
+            {t.status !== 'VALID' && <StatusBadge value={t.status} />}
+            <span>{t.ticketType.name}</span>
+            <span>{formatMoney(money(t.price), t.currency)}</span>
           </div>
-          {valid && (
-            <div className="mt-auto flex flex-wrap gap-2 pt-4">
-              {!past && <Button size="sm" variant="secondary" icon={<Undo2 className="size-3.5" />} loading={returning === id} onClick={() => giveBack(t)}>Return ticket</Button>}
-              {past && eventId && <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing(t)}>Write a review</Button>}
+          {active && (
+            <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
+              {canReturn(t, now) && <Button size="sm" variant="secondary" icon={<Undo2 className="size-3.5" />} loading={returning === t.ticketId} onClick={() => giveBack(t)}>Return ticket</Button>}
+              {!ended && !canReturn(t, now) && <span className="text-xs text-ink-500">Returns closed {RETURN_WINDOW_HOURS} h before the event</span>}
+              {ended && <Button size="sm" variant="secondary" icon={<Star className="size-3.5" />} onClick={() => setReviewing(t)}>Write a review</Button>}
             </div>
           )}
         </div>
         <div className="flex w-28 flex-col items-center justify-center gap-2 border-l-2 border-dashed border-ink-100 bg-ink-25 p-3">
           <QrCode className="size-12 text-ink-800" aria-hidden />
-          <span className="font-mono text-[10px] text-ink-500">{shortId(id)}</span>
+          <span className="font-mono text-[10px] text-ink-500">{shortId(t.ticketId)}</span>
         </div>
       </div>
     );
@@ -124,78 +112,176 @@ function TicketWallet() {
           <div className="grid gap-4 md:grid-cols-2">{past.map(card)}</div>
         </>
       )}
-      <RecordDrawer row={open} owner="G3 Ticketing" onClose={() => setOpen(null)} />
-      <Drawer open={!!reviewing} onClose={() => setReviewing(null)} title={`Review “${s(reviewing?.event_title ?? reviewing?.title)}”`} subtitle="POST /reviews · G1 Reviews">
-        {reviewing && (
-          <ReviewForm
-            eventId={s(reviewing.event_id ?? (reviewing.event as Row | undefined)?.event_id)}
-            hasVenue
-            onDone={() => setReviewing(null)}
-          />
-        )}
+      {gone.length > 0 && (
+        <details className="mt-8">
+          <summary className="cursor-pointer text-sm font-semibold text-ink-900">Returned and cancelled ({gone.length})</summary>
+          <div className="mt-3 grid gap-4 md:grid-cols-2">{gone.map(card)}</div>
+        </details>
+      )}
+      {pages > 1 && (
+        <div className="mt-8 flex items-center justify-center gap-3">
+          <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+          <span className="text-sm text-ink-500">Page {page} of {pages}</span>
+          <Button size="sm" variant="secondary" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+        </div>
+      )}
+      <Drawer open={!!reviewing} onClose={() => setReviewing(null)} title={`Review “${reviewing?.event.title ?? ''}”`} subtitle="POST /reviews · G1 Reviews">
+        {reviewing && <ReviewForm eventId={reviewing.event.eventId} hasVenue={!!reviewing.venue.placeId} onDone={() => setReviewing(null)} />}
       </Drawer>
     </>
   );
 }
 
 // ---------------- Billing (G3 Billing) ----------------
+// Invoices and credit notes (refunds) from GET /invoices/me, each also as a PDF. Promoters see and pay what
+// they owe for the places they booked (GET /venue-charges, POST /venue-charges/{id}/payments); admins see all.
 export function BillingPage() {
   const { hasRole } = useAuth();
-  const toast = useToast();
   const canSeeCharges = hasRole('promoter', 'admin');
-  const [tab, setTab] = useState<'invoices' | 'payments' | 'charges'>('invoices');
-  const [paying, setPaying] = useState<string | null>(null);
-  const [version, setVersion] = useState(0);
+  const [tab, setTab] = useState<'invoices' | 'charges'>('invoices');
+  return (
+    <>
+      <PageHeader eyebrow="G3 Billing" title="Billing" description="Your invoices, and credit notes for refunds. Promoters also pay for the places they book here." />
+      {canSeeCharges && (
+        <div className="mb-5">
+          <Tabs value={tab} onChange={setTab} items={[{ value: 'invoices', label: 'Invoices' }, { value: 'charges', label: 'Venue charges' }]} />
+        </div>
+      )}
+      {tab === 'charges' && canSeeCharges ? <VenueCharges /> : <Invoices />}
+    </>
+  );
+}
 
-  async function pay(row: Row, reload: () => void) {
-    const id = s(row.invoice_id ?? row.id);
-    setPaying(id);
+const INVOICE_PAGE = 50;
+
+function Invoices() {
+  const [page, setPage] = useState(1);
+  const { data, error, loading, reload } = useApi<G3Page<Invoice>>(`/invoices/me?page=${page}&pageSize=${INVOICE_PAGE}`);
+  const toast = useToast();
+  const [downloading, setDownloading] = useState<string | null>(null);
+
+  async function pdf(inv: Invoice) {
+    setDownloading(inv.invoiceId);
     try {
-      await api('POST', '/payments', { body: { invoice_id: id } });
-      toast({ tone: 'success', title: 'Payment successful', detail: typeof row.amount === 'number' ? formatMoney(row.amount, s(row.currency) || 'EUR') : undefined });
-      reload();
-      setVersion((v) => v + 1);
+      const blob = await downloadBlob(`/invoices/${encodeURIComponent(inv.invoiceId)}`, 'application/pdf');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${inv.number || inv.invoiceId}.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (e) {
       const { title, detail } = describeError(e, 'G3 Billing');
       toast({ tone: 'error', title, detail });
     } finally {
-      setPaying(null);
+      setDownloading(null);
     }
   }
 
+  if (loading && data === undefined) return <Skeleton className="h-48" />;
+  if (error) return <Card><ErrorState error={error} owner="G3 Billing" onRetry={reload} /></Card>;
+  const items = Array.isArray(data?.items) ? data.items : [];
+  if (items.length === 0) {
+    return <Card><EmptyState icon={<FileText className="size-6" />} title="No invoices yet">An invoice is issued when you pay for tickets.</EmptyState></Card>;
+  }
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / INVOICE_PAGE));
+  return (
+    <Card className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="text-left text-xs font-semibold uppercase tracking-wider text-ink-500">
+          <tr><th className="px-5 py-3">Number</th><th className="px-5 py-3">Type</th><th className="px-5 py-3">For</th><th className="px-5 py-3">Date</th><th className="px-5 py-3 text-right">Total</th><th className="px-5 py-3" /></tr>
+        </thead>
+        <tbody>
+          {items.map((inv) => {
+            const credit = inv.type === 'CREDIT_NOTE';
+            return (
+              <tr key={inv.invoiceId} className="border-t border-ink-100">
+                <td className="px-5 py-3 font-mono text-xs">{inv.number}</td>
+                <td className="px-5 py-3">{credit ? <StatusBadge value="Credit note" /> : 'Invoice'}</td>
+                <td className="px-5 py-3 text-ink-600">{inv.purpose === 'VENUE_RENTAL' ? 'Venue rental' : 'Tickets'}</td>
+                <td className="px-5 py-3 text-ink-600">{formatDate(inv.issuedAt)}</td>
+                <td className={cx('px-5 py-3 text-right font-semibold tabular-nums', credit && 'text-emerald-700')}>{credit ? '−' : ''}{formatMoney(money(inv.total), inv.currency)}</td>
+                <td className="px-5 py-3 text-right">
+                  <Button size="sm" variant="ghost" icon={<Download className="size-3.5" />} loading={downloading === inv.invoiceId} onClick={() => pdf(inv)}>PDF</Button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {pages > 1 && (
+        <div className="flex items-center justify-center gap-3 border-t border-ink-100 p-3">
+          <Button size="sm" variant="secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+          <span className="text-sm text-ink-500">Page {page} of {pages}</span>
+          <Button size="sm" variant="secondary" disabled={page >= pages} onClick={() => setPage((p) => p + 1)}>Next</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function VenueCharges() {
+  const { hasRole } = useAuth();
+  const toast = useToast();
+  const { data, error, loading, reload } = useApi<G3Page<VenueCharge>>('/venue-charges?page=1&pageSize=100');
+  const [paying, setPaying] = useState<VenueCharge | null>(null);
+  const canPay = hasRole('promoter');
+
+  async function pay({ body, idempotencyKey }: PayRequest) {
+    await api('POST', `/venue-charges/${encodeURIComponent(paying!.chargeId)}/payments`, { body, headers: { 'Idempotency-Key': idempotencyKey } });
+    toast({ tone: 'success', title: 'Venue paid', detail: 'The invoice is in your invoices.' });
+    setPaying(null);
+    reload();
+  }
+
+  if (loading && data === undefined) return <Skeleton className="h-48" />;
+  if (error) return <Card><ErrorState error={error} owner="G3 Billing" onRetry={reload} /></Card>;
+  const items = Array.isArray(data?.items) ? data.items : [];
+  if (items.length === 0) {
+    return <Card><EmptyState icon={<CreditCard className="size-6" />} title="No venue charges">A charge appears when a place is booked for one of your events.</EmptyState></Card>;
+  }
   return (
     <>
-      <PageHeader eyebrow="G3 Billing" title="Billing" description="Invoices for your reservations and the payments you’ve made." />
-      <div className="mb-5">
-        <Tabs
-          value={tab}
-          onChange={setTab}
-          items={[
-            { value: 'invoices', label: 'Invoices' },
-            { value: 'payments', label: 'Payments' },
-            ...(canSeeCharges ? [{ value: 'charges' as const, label: 'Venue charges' }] : []),
-          ]}
-        />
-      </div>
-      {tab === 'invoices' && (
-        <ResourceView
-          path="/invoices"
-          owner="G3 Billing"
-          emptyTitle="No invoices"
-          emptyText="Invoices are issued when you reserve tickets."
-          actions={(row, reload) =>
-            /^(due|pending|unpaid|open|overdue)$/i.test(s(row.status)) ? (
-              <Button size="sm" icon={<CreditCard className="size-3.5" />} loading={paying === s(row.invoice_id ?? row.id)} onClick={() => pay(row, reload)}>
-                Pay {typeof row.amount === 'number' ? formatMoney(row.amount, s(row.currency) || 'EUR') : ''}
-              </Button>
-            ) : null
-          }
-        />
-      )}
-      {tab === 'payments' && <ResourceView path="/payments" owner="G3 Billing" emptyTitle="No payments yet" emptyText="Paid invoices appear here." version={version} />}
-      {tab === 'charges' && <ResourceView path="/venue-charges" owner="G3 Billing" emptyTitle="No venue charges" />}
+      <Card className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-left text-xs font-semibold uppercase tracking-wider text-ink-500">
+            <tr><th className="px-5 py-3">Event</th><th className="px-5 py-3">Last day</th><th className="px-5 py-3">Status</th><th className="px-5 py-3 text-right">Amount</th><th className="px-5 py-3 text-right">Due</th><th className="px-5 py-3" /></tr>
+          </thead>
+          <tbody>
+            {items.map((c) => (
+              <tr key={c.chargeId} className="border-t border-ink-100">
+                <td className="px-5 py-3"><EventTitle id={c.eventId} /></td>
+                <td className="px-5 py-3 text-ink-600">{formatDate(c.lastDay, { time: false })}</td>
+                <td className="px-5 py-3"><StatusBadge value={c.status} /></td>
+                <td className="px-5 py-3 text-right tabular-nums">
+                  {formatMoney(money(c.amount), 'EUR')}
+                  {money(c.credit) > 0 && <span className="block text-xs text-emerald-700">−{formatMoney(money(c.credit), 'EUR')} already paid</span>}
+                </td>
+                <td className="px-5 py-3 text-right font-semibold tabular-nums">{c.status === 'PENDING' ? formatMoney(money(c.amountDue), 'EUR') : '—'}</td>
+                <td className="px-5 py-3 text-right">
+                  {c.status === 'PENDING' && canPay && <Button size="sm" icon={<CreditCard className="size-3.5" />} onClick={() => setPaying(c)}>Pay</Button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+      <Drawer open={!!paying} onClose={() => setPaying(null)} title="Pay for the venue" subtitle="POST /venue-charges/{id}/payments · G3 Billing">
+        {paying && (
+          <>
+            <p className="mb-4 text-sm text-ink-600"><EventTitle id={paying.eventId} />Booked until {formatDate(paying.lastDay, { time: false })}.</p>
+            <Checkout amount={paying.amountDue} onPay={pay} />
+          </>
+        )}
+      </Drawer>
     </>
   );
+}
+
+/** An event's title from G2 (GET /events/{id}, public), or a short id if G2 can't tell. */
+function EventTitle({ id }: { id: string }) {
+  const { data } = useApi<{ title?: string }>(`/events/${encodeURIComponent(id)}`);
+  return <span className="block font-medium text-ink-900">{data?.title || `Event ${shortId(id)}`}</span>;
 }
 
 // ---------------- Reviews (G1) ----------------

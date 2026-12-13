@@ -94,7 +94,7 @@ export class DcnStack extends cdk.Stack {
       corsPreflight: {
         allowOrigins: frontendOrigins,
         allowMethods: [apigw.CorsHttpMethod.ANY],
-        allowHeaders: ['authorization', 'content-type'],
+        allowHeaders: ['authorization', 'content-type', 'idempotency-key'], // idempotency-key: G3 Billing payments
         maxAge: cdk.Duration.hours(1),
       },
     });

@@ -186,7 +186,7 @@ These two routes need no token, so anyone on the internet can call them. Four la
 
 | Layer | Where | Effect |
 |---|---|---|
-| CORS | Gateway (`corsPreflight`) | Browsers only let pages from `frontendOrigins` read our responses. |
+| CORS | Gateway (`corsPreflight`) | Browsers only let pages from `frontendOrigins` read our responses. Allowed request headers: `authorization`, `content-type` and `idempotency-key` (G3 Billing's payments). |
 | Origin check | Users service | `POST /users/register` and `/users/login` answer `403` when the browser's `Origin` is not in `frontendOrigins`, so another website's frontend cannot use our login. Requests without `Origin` (curl, servers) are allowed: they could send any `Origin`, so requiring one would add nothing. |
 | Per-route throttling | Gateway (`routeSettings`) | Register: 2 req/s, burst 10. Login: 5 req/s, burst 15. Totals for all callers. Over the limit → `429`. |
 | Per-IP signup limit | Users service (`signups` table) | At most 5 accounts per IP per hour (20 locally). Over the limit → `429` with `Retry-After`. Rows are deleted after a day. |

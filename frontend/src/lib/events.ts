@@ -71,15 +71,6 @@ export const isCancelled = (e: Pick<G2Event, 'status'>) => e.status === 'CANCELL
 export const hasEnded = (e: Pick<G2Event, 'status' | 'endDateTime'>) =>
   e.status === 'COMPLETED' || (e.status === 'PUBLISHED' && new Date(e.endDateTime).getTime() < Date.now());
 
-/**
- * For rows that are not G2 events (G3 tickets): has the event taken place? Ended, or its start time has
- * passed (a cancelled event never took place).
- */
-export function isConcluded(status: string | null | undefined, start: string | null | undefined) {
-  if (status && /cancel/i.test(status)) return false;
-  return (!!status && /ended|completed|finished|concluded|past/i.test(status)) || (!!start && new Date(start).getTime() < Date.now());
-}
-
 const POSTERS = [
   'from-[#ff6a3d] via-[#d13a0f] to-[#3b1a4a]',
   'from-[#7c5cff] via-[#4b2fc2] to-[#15161f]',

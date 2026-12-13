@@ -7,10 +7,12 @@ import {
   CATEGORIES, categoryLabel, hasEnded, isCancelled, posterFor, statusLabel, whenLabel, whereLabel,
   type Availability, type G2Event, type Page, type Reservation,
 } from '../lib/events';
-import { formatDate, formatMoney } from '../lib/format';
+import { formatMoney } from '../lib/format';
 import { useToast } from '../lib/toast';
 import { useApi } from '../lib/useApi';
 import { ReviewForm, ReviewList } from '../components/Reviews';
+import { Checkout, type PayRequest } from '../components/Checkout';
+import { waitForReservation } from '../lib/tickets';
 import { Button, Card, Drawer, EmptyState, ErrorState, PageHeader, Skeleton, StatusBadge, cx } from '../components/ui';
 
 const PAGE_SIZE = 12;
@@ -246,16 +248,7 @@ function TicketPicker({ event: e }: { event: G2Event }) {
     <section className="mt-8">
       <h3 className="mb-3 text-sm font-semibold text-ink-900">Tickets</h3>
       {held ? (
-        <div className="rounded-xl bg-emerald-50 p-4 ring-1 ring-emerald-200">
-          <p className="text-sm font-semibold text-emerald-800">
-            {held.items.reduce((n, i) => n + i.quantity, 0)} ticket(s) for {formatMoney(Number(held.total), held.currency)}, held until {formatDate(held.expiresAt)}.
-          </p>
-          <p className="mt-1 text-sm text-emerald-800">Pay before then to keep them.</p>
-          <div className="mt-3 flex gap-2">
-            <Button size="sm" onClick={() => navigate('/billing')}>Go to billing</Button>
-            <Button size="sm" variant="secondary" icon={<Ticket className="size-3.5" />} onClick={() => navigate('/tickets')}>My tickets</Button>
-          </div>
-        </div>
+        <HeldReservation reservation={held} onEnd={() => { setHeld(null); avail.reload(); }} />
       ) : avail.loading && !a ? (
         <Skeleton className="h-20" />
       ) : notYet || (a && (a.salesStatus === 'NOT_OPEN' || types.length === 0)) ? (
@@ -311,6 +304,93 @@ function TicketPicker({ event: e }: { event: G2Event }) {
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * A HELD reservation (G3 Ticketing): pay it with G3 Billing (POST /payments { reservationId, paymentToken,
+ * billingDetails }), then wait until GET /reservations/{id} is CONFIRMED, when the tickets exist. The hold
+ * lasts 10 minutes; DELETE /reservations/{id} gives the tickets back sooner.
+ */
+function HeldReservation({ reservation: r, onEnd }: { reservation: Reservation; onEnd: () => void }) {
+  const navigate = useNavigate();
+  const toast = useToast();
+  const [phase, setPhase] = useState<'held' | 'confirming' | 'done'>('held');
+  const [result, setResult] = useState<Reservation | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [cancelling, setCancelling] = useState(false);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    if (phase !== 'confirming') return;
+    let live = true;
+    waitForReservation(r.reservationId)
+      .then((x) => { if (live) { setResult(x); setPhase('done'); } })
+      .catch(() => { if (live) { setResult(null); setPhase('done'); } });
+    return () => { live = false; };
+  }, [phase, r.reservationId]);
+
+  const count = r.items.reduce((n, i) => n + i.quantity, 0);
+  const left = Math.max(0, new Date(r.expiresAt).getTime() - now);
+  const clock = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
+
+  async function pay({ body, idempotencyKey }: PayRequest) {
+    await api('POST', '/payments', { body: { reservationId: r.reservationId, ...body }, headers: { 'Idempotency-Key': idempotencyKey } });
+    setPhase('confirming');
+  }
+  async function cancel() {
+    setCancelling(true);
+    try {
+      await api('DELETE', `/reservations/${encodeURIComponent(r.reservationId)}`);
+      toast({ tone: 'success', title: 'Reservation cancelled', detail: 'The tickets are back on sale.' });
+      onEnd();
+    } catch (e) {
+      const { title, detail } = describeError(e, 'G3 Ticketing');
+      toast({ tone: 'error', title, detail });
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  if (phase === 'confirming') {
+    return <div className="rounded-xl bg-ink-50 p-4 text-sm text-ink-600">Payment accepted. Issuing your tickets…</div>;
+  }
+  if (phase === 'done') {
+    const ok = result?.status === 'CONFIRMED';
+    return (
+      <div className={cx('rounded-xl p-4 ring-1', ok ? 'bg-emerald-50 ring-emerald-200' : 'bg-amber-50 ring-amber-200')}>
+        <p className={cx('text-sm font-semibold', ok ? 'text-emerald-800' : 'text-amber-800')}>
+          {ok ? `You have ${result!.ticketIds.length || count} ticket(s). Enjoy the show!`
+            : result && result.status !== 'HELD' ? `The reservation is ${result.status.toLowerCase()}.`
+            : 'Payment received. Your tickets will appear in My tickets in a moment.'}
+        </p>
+        <div className="mt-3 flex gap-2">
+          <Button size="sm" icon={<Ticket className="size-3.5" />} onClick={() => navigate('/tickets')}>My tickets</Button>
+          <Button size="sm" variant="secondary" onClick={() => navigate('/billing')}>Invoices</Button>
+        </div>
+      </div>
+    );
+  }
+  if (left === 0) {
+    return (
+      <div className="rounded-xl bg-amber-50 p-4 ring-1 ring-amber-200">
+        <p className="text-sm font-semibold text-amber-800">Your hold expired and the tickets went back on sale.</p>
+        <Button className="mt-3" size="sm" variant="secondary" onClick={onEnd}>Choose again</Button>
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-xl p-4 ring-1 ring-brand-200">
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <p className="text-sm text-ink-700">
+          <span className="font-semibold text-ink-900">{count} ticket(s), {formatMoney(Number(r.total), r.currency)}</span>, held for you for <span className="font-mono font-semibold tabular-nums">{clock}</span>.
+        </p>
+        <Button size="sm" variant="ghost" loading={cancelling} onClick={cancel}>Cancel</Button>
+      </div>
+      <Checkout amount={r.total} onPay={pay} />
+    </div>
   );
 }
 

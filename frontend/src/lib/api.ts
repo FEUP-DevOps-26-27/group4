@@ -49,9 +49,9 @@ const doFetch = (url: string, init: RequestInit) => (IS_MOCK ? mockFetch(url, in
 export async function rawRequest(
   method: Method,
   path: string,
-  opts: { body?: unknown; auth?: boolean; signal?: AbortSignal } = {},
+  opts: { body?: unknown; auth?: boolean; signal?: AbortSignal; headers?: Record<string, string> } = {},
 ): Promise<RawResponse> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const headers: Record<string, string> = { Accept: 'application/json', ...opts.headers };
   const token = opts.auth === false ? null : tokenGetter();
   if (token) headers.Authorization = `Bearer ${token}`;
   let body: string | undefined;
@@ -106,13 +106,35 @@ function defaultTitle(status: number) {
 export async function api<T = unknown>(
   method: Method,
   path: string,
-  opts: { body?: unknown; auth?: boolean; signal?: AbortSignal } = {},
+  opts: { body?: unknown; auth?: boolean; signal?: AbortSignal; headers?: Record<string, string> } = {},
 ): Promise<T> {
   const sentToken = opts.auth !== false && !!tokenGetter();
   const r = await rawRequest(method, path, opts);
   if (r.ok) return r.body as T;
   if (r.status === 401 && sentToken) unauthorizedHandler();
   throw toError(r);
+}
+
+/**
+ * GET a file (for example an invoice PDF, with Accept: application/pdf) and return it as a Blob.
+ * Throws ApiError like api() when the service answers with an error.
+ */
+export async function downloadBlob(path: string, accept: string): Promise<Blob> {
+  const headers: Record<string, string> = { Accept: accept };
+  const token = tokenGetter();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let res: Response;
+  try {
+    res = await doFetch(path, { method: 'GET', headers });
+  } catch (e) {
+    throw new ApiError(0, 'Network error', String(e), null);
+  }
+  if (res.ok) return res.blob();
+  const text = await res.text();
+  let body: unknown = text;
+  try { body = text ? JSON.parse(text) : null; } catch { /* keep text */ }
+  if (res.status === 401 && token) unauthorizedHandler();
+  throw toError({ status: res.status, ok: false, ms: 0, headers: {}, body, text });
 }
 
 /** User-facing explanation for a failed call, with the owning group named where it helps. */
