@@ -59,7 +59,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (service) (rate(http_request_errors_total[1m]))",
+          "expr": "sum by (service) (rate(http_errors_total[1m]))",
           "legendFormat": "{{service}}"
         }
       ]

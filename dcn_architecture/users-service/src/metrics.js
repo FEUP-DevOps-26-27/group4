@@ -12,7 +12,7 @@ const httpRequestsTotal = new client.Counter({
 });
 
 const httpRequestErrorsTotal = new client.Counter({
-  name: 'http_request_errors_total',
+  name: 'http_errors_total',
   help: 'Total number of failed HTTP requests (4xx and 5xx)',
   labelNames: ['method', 'route', 'status_code', 'error_class'],
   registers: [register],

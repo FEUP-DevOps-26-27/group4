@@ -3,9 +3,23 @@ global:
   evaluation_interval: 5s
 
 scrape_configs:
+  # Users service, on the compose network (service "users", port 3000 as in USERS_URL).
   - job_name: 'users-service'
-    scheme: https
-    metrics_path: '/users/metrics'
+    scrape_interval: 5s
+    metrics_path: '/metrics'
     static_configs:
-      - targets:
-          - 'lo3ybtubmd.execute-api.eu-north-1.amazonaws.com'
+      - targets: ['users:3000']
+
+  # Local gateway (service "gateway", PORT 8080). GET /metrics is answered by the gateway itself.
+  - job_name: 'local-gateway'
+    scrape_interval: 5s
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['gateway:8080']
+
+  # Previous setup, scraping the deployed API Gateway instead of the compose network:
+  # - job_name: 'users-service'
+  #   scheme: https
+  #   metrics_path: '/users/metrics'
+  #   static_configs:
+  #     - targets: ['lo3ybtubmd.execute-api.eu-north-1.amazonaws.com']
