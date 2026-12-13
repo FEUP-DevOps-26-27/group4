@@ -165,6 +165,27 @@ services:
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+      - loki
+
+  # Logs: every service writes one JSON line per request to stdout (with its correlationId). Promtail reads the
+  # compose containers' stdout through the Docker API and ships it to Loki; browse it in Grafana -> Explore -> Loki,
+  # e.g. {service=~"gateway|users.*"} |= "<correlation-id>". Loki is only reachable inside the compose network.
+  loki:
+    image: grafana/loki:3.1.0
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+
+  # Needs the Docker socket to discover containers and read their logs: that is root-level access to Docker on
+  # the host, acceptable for this local demo only.
+  promtail:
+    image: grafana/promtail:3.1.0
+    command: -config.file=/etc/promtail/promtail-config.yml
+    volumes:
+      - ./observability/promtail/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
 
 volumes:
   db-data:
