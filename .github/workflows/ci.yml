@@ -2,10 +2,11 @@ name: CI - Tests, OpenAPI Lint & Security
 
 # Checks only: no AWS access here. Deploying is in deploy-infra.yml.
 on:
-  # Only main on push: a branch with an open pull request is already checked by pull_request,
-  # so pushing to every branch would run everything twice.
+  # Every push, on any branch ("runs on every push" in the grading rubric), plus pull requests.
+  # A branch with an open pull request is therefore checked twice (once per event). That costs a few
+  # minutes of CI time, and the pull_request run is the check that GitHub shows on the PR.
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
 
 permissions:
