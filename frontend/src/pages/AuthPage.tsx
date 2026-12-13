@@ -175,7 +175,7 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                 <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-ink-500">
                   <Sparkles className="size-3.5 text-brand-500" /> Demo accounts
                 </p>
-                <div className="mt-3 grid grid-cols-3 gap-2">
+                <div className="mt-3 grid grid-cols-2 gap-2">
                   {DEMO_ACCOUNTS.map((a) => (
                     <button
                       key={a.email}
