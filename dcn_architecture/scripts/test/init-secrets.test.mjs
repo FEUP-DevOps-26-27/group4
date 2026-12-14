@@ -1,8 +1,8 @@
 // Tests for scripts/init-secrets.mjs. Run: node --test dcn_architecture/scripts/test/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +45,24 @@ test('refills an empty file but keeps the others', () => {
   assert.match(after.service_key, /^[A-Za-z0-9_-]{32}$/);
   assert.match(out, /created service_key/);
   for (const n of NAMES.filter((n) => n !== 'service_key')) assert.equal(after[n], before[n], n);
+});
+
+test('replaces an empty folder that Docker created in place of a missing secret', () => {
+  const dir = freshDir();
+  mkdirSync(join(dir, 'db_password')); // what `docker compose up` leaves behind when the file is missing
+  const out = run(dir);
+  assert.match(readFileSync(join(dir, 'db_password'), 'utf8'), /^[A-Za-z0-9_-]{32}$/);
+  assert.match(out, /created db_password/);
+});
+
+test('refuses a non-empty folder in place of a secret, naming it', () => {
+  const dir = freshDir();
+  mkdirSync(join(dir, 'db_password'));
+  writeFileSync(join(dir, 'db_password', 'keep-me'), 'x');
+  const res = spawnSync(process.execPath, [script, '--dir', dir], { encoding: 'utf8' });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /db_password/);
+  assert.equal(readFileSync(join(dir, 'db_password', 'keep-me'), 'utf8'), 'x');
 });
 
 test('never prints a secret value', () => {

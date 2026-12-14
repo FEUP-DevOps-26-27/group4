@@ -10,7 +10,7 @@
 //
 // AWS does not use these files: there the secrets are SSM SecureString parameters (see scripts/bootstrap.sh).
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,6 +33,12 @@ export function initSecrets(dir = DEFAULT_DIR, log = console.log) {
   mkdirSync(dir, { recursive: true });
   for (const name of SECRET_NAMES) {
     const file = resolve(dir, name);
+    // `docker compose up` without the file creates an empty folder in its place (Docker Desktop does this for
+    // a missing bind-mount source). Replace an empty one; never delete a folder that holds something.
+    if (existsSync(file) && statSync(file).isDirectory()) {
+      if (readdirSync(file).length) throw new Error(`${file} is a folder with files in it, not a secret: move it away`);
+      rmdirSync(file);
+    }
     if (existsSync(file) && readFileSync(file, 'utf8').trim()) {
       log(`kept ${name}`);
       continue;
