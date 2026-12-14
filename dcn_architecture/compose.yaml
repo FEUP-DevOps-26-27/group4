@@ -180,7 +180,9 @@ services:
   # the host, acceptable for this local demo only.
   promtail:
     image: grafana/promtail:3.1.0
-    command: -config.file=/etc/promtail/promtail-config.yml
+    command: -config.file=/etc/promtail/promtail-config.yml -config.expand-env=true
+    environment:
+      COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-dcn-g4} # the compose project name; used to filter the containers
     volumes:
       - ./observability/promtail/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
