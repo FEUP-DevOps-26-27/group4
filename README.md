@@ -71,7 +71,8 @@ from its own repository at a pinned commit. Everything is then reachable through
 http://localhost:8080, with no mocks:
 
 ```bash
-docker compose -f compose.integration.yaml up -d --build
+docker compose -f compose.integration.yaml build  # build first: Group 2's worker reuses an image built here
+docker compose -f compose.integration.yaml up -d
 docker compose -f compose.integration.yaml ps
 ```
 
