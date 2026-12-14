@@ -1,0 +1,48 @@
+# Group 5 (Places): their real service, built from their repository at a pinned commit, with its own database.
+# Taken from Group 2's deploy/integration/blocks/g5.yaml. Their own compose is not includable (it brings its own
+# Postgres, RabbitMQ, Grafana and nginx, on fixed host ports), so this runs only the service, on Group 4's broker
+# and tokens. Not published on the host: the Gateway reaches it (G5_URL in g4.env). To update: change the SHA.
+services:
+  g5-places:
+    build:
+      context: https://github.com/FEUP-DevOps-26-27/feup.devops.places.git#8ce9ce12bed6a6211fdfd53ae3b5a75dc0efc390
+    environment:
+      DATABASE_URL: postgres://places:places@g5-db:5432/places
+      RABBITMQ_URL: amqp://g5-places:local-g5-places-password@broker:5672
+      JWKS_URI: http://gateway:8080/.well-known/jwks.json
+      JWT_ISSUER: http://localhost:8080
+      JWT_AUDIENCE: dcn-event-platform
+    depends_on:
+      g5-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  g5-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: places
+      POSTGRES_PASSWORD: places
+      POSTGRES_DB: places
+    volumes:
+      - g5-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U places -d places']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  g5-db-data:

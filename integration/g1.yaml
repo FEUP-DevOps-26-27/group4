@@ -1,0 +1,54 @@
+# Group 1 (Reviews), from their compose.integration.yaml, built from their repository at a pinned commit.
+# To update: change the commit (keep it a full SHA) in both build contexts.
+x-g1-build: &g1-build
+  build: https://github.com/FEUP-DevOps-26-27/group-1.git#f538e51d61f2c743dbca8a58e44318166580b7f2
+  image: g1-review-service:integration
+
+services:
+  g1-postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: reviews
+    volumes:
+      - g1-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "reviews"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  # Migrations as the owner, then the API's least-privilege login role.
+  g1-migrate:
+    <<: *g1-build
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@g1-postgres:5432/reviews
+      DATABASE_URL_UNPOOLED: postgresql://postgres:postgres@g1-postgres:5432/reviews
+      APP_DB_USER: reviews_api
+      APP_DB_PASSWORD: reviews_api
+    command: ["sh", "-c", "alembic upgrade head && python scripts/db_app_user.py"]
+    restart: "no"
+    depends_on:
+      g1-postgres:
+        condition: service_healthy
+
+  g1-reviews:
+    <<: *g1-build
+    environment:
+      DATABASE_URL: postgresql://reviews_api:reviews_api@g1-postgres:5432/reviews
+      DATABASE_URL_UNPOOLED: postgresql://reviews_api:reviews_api@g1-postgres:5432/reviews
+      BROKER_URL: amqp://g1-reviews:local-g1-reviews-password@broker:5672/
+      CONSUMER_ENABLED: "true"
+      GATEWAY_URL: http://gateway:8080 # token keys, inside the network
+      JWT_ISSUER: http://localhost:8080
+      TICKETS_URL: http://g3-ticketing:8091 # Group 3's internal listener
+    restart: unless-stopped
+    depends_on:
+      g1-migrate:
+        condition: service_completed_successfully
+      broker:
+        condition: service_healthy
+
+volumes:
+  g1-postgres-data:

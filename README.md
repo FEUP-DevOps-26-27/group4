@@ -64,6 +64,22 @@ If a port is already in use on your machine, stop whatever uses it, or move ours
 
 For example `GRAFANA_PORT=3005 docker compose up -d`. Tokens keep the issuer `http://localhost:8080` whatever `GATEWAY_PORT` is.
 
+## All groups together
+
+`compose.integration.yaml` starts our platform with the real services of Groups 1, 2, 3 and 5, each built
+from its own repository at a pinned commit. Everything is then reachable through the Gateway on
+http://localhost:8080, with no mocks:
+
+```bash
+docker compose -f compose.integration.yaml up -d --build
+docker compose -f compose.integration.yaml ps
+```
+
+The first start builds every group's image and takes several minutes. Each group has one file in
+[`integration/`](integration/): to take a group's newer version, change the commit in its file. Group 2's
+is their own `deploy/compose.g2.yaml`. Stop with `docker compose -f compose.integration.yaml down` (add `-v`
+to delete all data).
+
 ---
 
 ## Group 4's own notes
