@@ -14,6 +14,7 @@ Requires **Docker Desktop** (running). No AWS account, no cost.
 
 ```bash
 cd dcn_architecture
+node scripts/init-secrets.mjs    # once: random local passwords in .secrets/ (git-ignored)
 docker compose up --build -d     # backend on http://localhost:8080, broker on localhost:5672
 ```
 
@@ -31,16 +32,19 @@ VITE_API_URL=http://localhost:8080
 
 ### Local credentials
 
-These are fixed development values, not the AWS secrets.
+No password is written in the repository. `node scripts/init-secrets.mjs` creates random ones in `.secrets/` (git-ignored), one file per secret, and keeps existing ones when run again. Compose gives each container only the ones it needs, as files in `/run/secrets/` (Compose `secrets:`), so they do not show in `docker inspect`. Read one with `cat .secrets/<name>` (PowerShell: `Get-Content .secrets\<name>`). These are not the AWS secrets, which are SSM SecureString parameters.
 
 | To open | Where | Login |
 |---|---|---|
-| Adminer (database web UI) | http://localhost:8081 | System **PostgreSQL**, server `db`, username `dcn_admin`, password `local-dev-password`, database `users` |
-| Database from a desktop client (DBeaver, pgAdmin, VS Code) | `localhost:55432` | username `dcn_admin`, password `local-dev-password`, database `users` |
-| RabbitMQ management UI | http://localhost:15672 | username `dcn_admin`, password `local-dev-password` |
-| Internal Users routes (`GET /users?email=`, service-to-service) | http://localhost:8080 | header `X-Service-Key: local-dev-service-key` |
-| Users lookup without the gateway (`GET /users/{id}`, `GET /users?email=`), like `UsersFunctionUrl` on AWS | http://localhost:8082 | header `X-Service-Key: local-dev-service-key` |
+| Adminer (database web UI) | http://localhost:8081 | System **PostgreSQL**, server `db`, username `dcn_admin`, password `.secrets/db_password`, database `users` |
+| Database from a desktop client (DBeaver, pgAdmin, VS Code) | `localhost:55432` | username `dcn_admin`, password `.secrets/db_password`, database `users` |
+| RabbitMQ management UI | http://localhost:15672 | username `dcn_admin`, password `.secrets/mq_admin_password` |
+| Grafana | http://localhost:3001 | username `admin`, password `.secrets/grafana_admin_password` |
+| Internal Users routes (`GET /users?email=`, service-to-service) | http://localhost:8080 | header `X-Service-Key`: `.secrets/service_key` |
+| Users lookup without the gateway (`GET /users/{id}`, `GET /users?email=`), like `UsersFunctionUrl` on AWS | http://localhost:8082 | header `X-Service-Key`: `.secrets/service_key` |
 | The app itself | frontend or http://localhost:8080 | no default account: register one, then make it admin (see below) |
+
+The Postgres password is only applied when the `db-data` volume is created. If you already had a local database from before `.secrets/`, see "Upgrading from a version with fixed passwords" in the [root README](../README.md).
 
 In Adminer the server is `db` (the container's name on the Docker network), not `localhost`. A desktop client runs outside Docker, so it uses `localhost:55432`. A step-by-step Adminer guide is in the [root README](../README.md#see-the-database-adminer).
 
@@ -72,8 +76,8 @@ Use local for day-to-day development and demos. Deploy to AWS when other groups 
 | Users Lambda | `users` (internal only) | `users-service/src/app.js`, the same Express app, started by `src/server.js` |
 | Users Function URL | `users-direct` (port 8082) | the same app with `ACT_AS_FUNCTION_URL=true`: service-key lookups only, `X-User-*` headers ignored, no register or login |
 | RDS PostgreSQL 16 | `db` (port 55432) | `postgres:16-alpine` |
-| SSM Parameter Store | environment variables in `compose.yaml` and a JWT key generated on first start (kept in a Docker volume) | `users-service/src/lib.js` |
-| Amazon MQ (RabbitMQ) | `broker` (ports 5672, UI on 15672) | `local-broker/compose.yaml` (`rabbitmq:3.13-management-alpine`, loads `local-broker/definitions.json`) |
+| SSM Parameter Store | files in `.secrets/` mounted as `/run/secrets/*`, and a JWT key generated on first start (kept in a Docker volume) | `scripts/init-secrets.mjs`, `users-service/src/lib.js` (`readSecret`) |
+| Amazon MQ (RabbitMQ) | `broker` (ports 5672, UI on 15672) | `local-broker/compose.yaml` (`rabbitmq:3.13-management-alpine`; its definitions are built at each start by `broker-init` from `.secrets/`) |
 | (no equivalent) | `adminer` (port 8081): web UI to browse and edit the database | `adminer:4` |
 
 The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token for the Users service only. Other groups' routes get the token in `Authorization` and no `X-User-*` headers. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**
@@ -349,7 +353,7 @@ It creates the five monthly budgets with the AWS CLI, using `budgetEmail` and `b
    `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `SSM_DB_PASSWORD`, `SSM_JWT_PRIVATE_KEY`, `SSM_SERVICE_KEY`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_EXPIRES_IN`.
    The app must serve the two `/.well-known/` routes, put `iss = JWT_ISSUER`, `aud = JWT_AUDIENCE`, `sub = user_id` and `roles = "a,b"` (comma-separated string) in each token, and verify `X-Service-Key` on internal calls.
 2. **Create the database tables.** CDK creates the empty `users` database only. Run your migrations from the Lambda (the DB is in a private network and not reachable from your laptop).
-3. **Broker.** It is off by default (`"brokerEnabled": false`) and only turned on for the integration week and the demo. Until then, groups develop against [`local-broker/`](local-broker/), a local copy with the same setup (`docker compose up -d`). To turn the broker on: set `"brokerEnabled": true`, deploy, run `bash scripts/broker-setup.sh` (creates one user per group service; passwords in SSM at `/dcn/g4/mq-users/<user>`, kept across rebuilds), and send each group its user, password and the new `BrokerAmqpEndpoint`. Never share `dcn_admin`. After changing the setup in `broker-setup.mjs`, regenerate the local copy: `node scripts/broker-setup.mjs --export-definitions local-broker/definitions.json`.
+3. **Broker.** It is off by default (`"brokerEnabled": false`) and only turned on for the integration week and the demo. Until then, groups develop against [`local-broker/`](local-broker/), a local copy with the same setup (`docker compose up -d`). To turn the broker on: set `"brokerEnabled": true`, deploy, run `bash scripts/broker-setup.sh` (creates one user per group service; passwords in SSM at `/dcn/g4/mq-users/<user>`, kept across rebuilds), and send each group its user, password and the new `BrokerAmqpEndpoint`. Never share `dcn_admin`. The local broker picks up changes to the setup in `broker-setup.mjs` by itself: its `broker-init` container rebuilds the definitions from that script at every `docker compose up`. If you change the users, permissions or limits, update `scripts/test/fixtures/broker-definitions.expected.json` too (`node --test scripts/test/*.test.mjs` fails until you do).
 4. **Fill in the other groups' URLs** in `cdk.json` and redeploy.
 
 ---
