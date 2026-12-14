@@ -22,9 +22,25 @@ async function fromSsm() {
   };
 }
 
+// A secret from NAME_FILE (a file path, e.g. a Docker Compose secret in /run/secrets) or else from NAME.
+// Trailing whitespace is dropped, so a file saved with a final newline (or CRLF) still works.
+function readSecret(name, source = env) {
+  const file = source[`${name}_FILE`];
+  if (file) {
+    try {
+      return fs.readFileSync(file, 'utf8').trimEnd();
+    } catch (e) {
+      throw new Error(`Cannot read ${name}_FILE ${file}: ${e.code || e.message}`);
+    }
+  }
+  return source[name];
+}
+
 function fromLocalEnv() {
-  for (const n of ['DB_PASSWORD', 'SERVICE_KEY', 'JWT_PRIVATE_KEY_FILE']) {
-    if (!env[n]) throw new Error(`Missing env var ${n} (set SSM_* for AWS or ${n} for local runs)`);
+  const dbPassword = readSecret('DB_PASSWORD');
+  const serviceKey = readSecret('SERVICE_KEY');
+  for (const [n, v] of [['DB_PASSWORD', dbPassword], ['SERVICE_KEY', serviceKey], ['JWT_PRIVATE_KEY_FILE', env.JWT_PRIVATE_KEY_FILE]]) {
+    if (!v) throw new Error(`Missing ${n}${n.endsWith('_FILE') ? '' : ` or ${n}_FILE`} (set SSM_* for AWS, or this for local runs)`);
   }
   const file = env.JWT_PRIVATE_KEY_FILE;
   if (!fs.existsSync(file)) {
@@ -33,7 +49,7 @@ function fromLocalEnv() {
     fs.writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
     console.log(`Generated JWT signing key at ${file}`);
   }
-  return { dbPassword: env.DB_PASSWORD, serviceKey: env.SERVICE_KEY, privateKeyPem: fs.readFileSync(file, 'utf8') };
+  return { dbPassword, serviceKey, privateKeyPem: fs.readFileSync(file, 'utf8') };
 }
 
 // ---- Secrets, cached per Lambda container / process ----
@@ -196,4 +212,4 @@ function db() {
   return poolPromise;
 }
 
-module.exports = { env, secrets, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles };
+module.exports = { env, secrets, readSecret, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles };
