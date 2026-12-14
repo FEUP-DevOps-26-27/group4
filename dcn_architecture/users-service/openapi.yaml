@@ -76,16 +76,24 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
         '429':
-          description: Too many accounts created from this IP address recently
+          description: |
+            Too many requests. Either too many accounts were created from this IP address recently
+            (`application/problem+json`, with `Retry-After`), or the Gateway's limit for this route was
+            reached (`application/json`; 2 requests a second for all callers together, bursts of 10).
           headers:
             Retry-After:
-              description: Seconds until another account can be created
+              description: Seconds until another account can be created (per-IP limit only)
               schema:
                 type: integer
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+              example:
+                message: Too Many Requests
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -123,6 +131,16 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '403':
           $ref: '#/components/responses/OriginNotAllowed'
+        '429':
+          description: |
+            The Gateway's limit for this route was reached: 5 requests a second for all callers together,
+            bursts of 15. Returned by the Gateway, before the service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+              example:
+                message: Too Many Requests
         '500':
           $ref: '#/components/responses/InternalError'
 
