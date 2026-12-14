@@ -1,5 +1,14 @@
 extends:
   - recommended
+apis:
+  users:
+    root: openapi.yaml
+  # The gateway's spec reuses this service's routes ($ref to openapi.yaml), so both are linted together.
+  gateway:
+    root: ../local-gateway/openapi.yaml
+    rules:
+      # Forwarded routes share one operation set per group (YAML anchors), so they have no operationId.
+      operation-operationId: off
 rules:
   # The two .well-known routes have no client-error case (no input, no auth, no DB access).
   operation-4xx-response: off
