@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../broker-setup.mjs', import.meta.url));
 const expected = JSON.parse(readFileSync(new URL('./fixtures/broker-definitions.expected.json', import.meta.url), 'utf8'));
-const USERS = ['g1-reviews', 'g2-events', 'g3-ticketing', 'g3-billing', 'g5-places'];
+const USERS = ['g1-reviews', 'g2-events', 'g3-ticketing', 'g3-billing', 'g4-platform', 'g5-places'];
 
 function secretsDir() {
   const dir = mkdtempSync(join(tmpdir(), 'dcn-mq-secrets-'));
@@ -61,4 +61,32 @@ test('--export-definitions without --secrets-dir is refused', () => {
   });
   assert.notEqual(res.status, 0);
   assert.match(res.stderr, /--secrets-dir/);
+});
+
+// system.logs: every group (G4 included) publishes its warnings and errors there; G5 stores them.
+test('every group user can publish to system.logs, and only G5 (and the admin) can read it', () => {
+  const dir = secretsDir();
+  const { status, stderr, out } = exportTo(dir);
+  assert.equal(status, 0, stderr);
+  const defs = JSON.parse(readFileSync(out, 'utf8'));
+  for (const p of defs.permissions) {
+    if (p.user === 'dcn_admin') continue;
+    assert.match('system.logs', new RegExp(p.write), `${p.user} cannot publish to system.logs`);
+    const canRead = new RegExp(p.read).test('system.logs');
+    assert.equal(canRead, p.user === 'g5-places', `${p.user} ${canRead ? 'can' : 'cannot'} read system.logs`);
+  }
+});
+
+test('G4 has a broker user of its own, limited like the others, with queues under g4.', () => {
+  const dir = secretsDir();
+  const { status, stderr, out } = exportTo(dir);
+  assert.equal(status, 0, stderr);
+  const defs = JSON.parse(readFileSync(out, 'utf8'));
+  const user = defs.users.find((u) => u.name === 'g4-platform');
+  assert.deepEqual(user && user.limits, { 'max-connections': 10, 'max-channels': 50 });
+  const perm = defs.permissions.find((p) => p.user === 'g4-platform');
+  assert.match('g4.demo', new RegExp(perm.configure));
+  assert.doesNotMatch('g5.demo', new RegExp(perm.configure));
+  assert.ok(defs.exchanges.some((e) => e.name === 'g4.dlx' && e.type === 'direct'));
+  assert.ok(defs.policies.some((p) => p.name === 'dcn-g4-platform' && p.pattern === '^g4\\.'));
 });

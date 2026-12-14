@@ -59,6 +59,7 @@ function readSecretFile(name) {
 
 // One user per group service. "prefix" names its queues (<prefix>.<purpose>, and <prefix>.<purpose>.dlq);
 // "owns" are the exchanges it publishes to. Every agreed exchange can be read (bound to) by everyone.
+// "readsLogs" marks the one group that stores everyone's log records from system.logs (G5).
 // Each group also gets a dead-letter exchange <prefix>.dlx (direct). A queue declared with
 // x-dead-letter-exchange=<prefix>.dlx and x-dead-letter-routing-key=<queue> sends rejected messages there,
 // and the group binds <queue>.dlq to it with routing key <queue>. (Dead-lettering through the default
@@ -68,9 +69,11 @@ const GROUPS = [
   { user: 'g2-events', prefix: 'g2', owns: ['events'] },
   { user: 'g3-ticketing', prefix: 'g3.ticketing', owns: ['ticketing.events'] },
   { user: 'g3-billing', prefix: 'g3.billing', owns: ['billing.events'] },
-  { user: 'g5-places', prefix: 'g5', owns: ['places'] },
+  { user: 'g4-platform', prefix: 'g4', owns: [] }, // G4's own services (gateway, Users): log records for now
+  { user: 'g5-places', prefix: 'g5', owns: ['places'], readsLogs: true },
 ];
-const LOGS = 'system.logs'; // every service publishes its log events here; only we read it
+// Every service publishes its warnings and errors here (format: local-broker/README.md); only G5 reads it.
+const LOGS = 'system.logs';
 const EXCHANGES = [
   ...[...GROUPS.flatMap((g) => g.owns), LOGS].map((name) => ({ name, type: 'topic' })),
   ...GROUPS.map((g) => ({ name: `${g.prefix}.dlx`, type: 'direct' })),
@@ -93,11 +96,12 @@ const own = (g) => `${esc(g.prefix)}\\..+`;
 // configure: declare/delete its own queues and own exchanges. Other exchanges already exist (this script
 //            creates them), so consumers check them with a passive declare instead of declaring them.
 // write:     publish to its own exchanges and the logs exchange; bind its own queues (needs write on the queue).
-// read:      consume its own queues; bind them to any agreed exchange (needs read on the exchange).
+// read:      consume its own queues; bind them to any agreed exchange (needs read on the exchange), and for
+//            the log store (readsLogs) also to system.logs.
 const permissionsOf = (g) => ({
   configure: anyOf([own(g), ...g.owns.map(esc)]),
   write: anyOf([own(g), ...g.owns.map(esc), esc(LOGS)]),
-  read: anyOf([own(g), ...GROUPS.flatMap((x) => x.owns).map(esc)]),
+  read: anyOf([own(g), ...GROUPS.flatMap((x) => x.owns).map(esc), ...(g.readsLogs ? [esc(LOGS)] : [])]),
 });
 
 const queuePolicy = (g) => ({

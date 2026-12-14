@@ -24,6 +24,7 @@ export const SECRET_NAMES = [
   'mq_g2-events',
   'mq_g3-ticketing',
   'mq_g3-billing',
+  'mq_g4-platform', // G4's gateway and Users service, to publish their log records
   'mq_g5-places',
 ];
 

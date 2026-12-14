@@ -27,6 +27,7 @@ contents of `../.secrets/mq_admin_password` (local only).
 | G2 | `g2-events` | `.secrets/mq_g2-events` | `g2.` | `events` |
 | G3 ticketing | `g3-ticketing` | `.secrets/mq_g3-ticketing` | `g3.ticketing.` | `ticketing.events` |
 | G3 billing | `g3-billing` | `.secrets/mq_g3-billing` | `g3.billing.` | `billing.events` |
+| G4 (gateway, Users) | `g4-platform` | `.secrets/mq_g4-platform` | `g4.` | (log records only) |
 | G5 | `g5-places` | `.secrets/mq_g5-places` | `g5.` | `places` |
 
 Read yours with `cat dcn_architecture/.secrets/mq_<user>` (PowerShell: `Get-Content dcn_architecture\.secrets\mq_<user>`).
@@ -34,7 +35,8 @@ Local URL: `amqp://<user>:<local password>@localhost:5672`
 
 ## Rules (the broker enforces them)
 
-- **Publish** to your own exchange (table above). Everyone may also publish log events to `system.logs`.
+- **Publish** to your own exchange (table above). Everyone may also publish log records to `system.logs`
+  (warnings and errors; format below). Only G5 may read `system.logs`: Places stores the logs of the whole system.
 - **Consume** by declaring your own queue (`<your prefix>.<name>`) and binding it to any group's exchange.
 - **Don't declare other groups' exchanges**: they already exist. Check them with a passive declare
   (`checkExchange` in amqplib) instead.

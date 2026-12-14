@@ -40,6 +40,14 @@
       }
     },
     {
+      "name": "g4-platform",
+      "tags": [],
+      "limits": {
+        "max-connections": 10,
+        "max-channels": 50
+      }
+    },
+    {
       "name": "g5-places",
       "tags": [],
       "limits": {
@@ -90,11 +98,18 @@
       "read": "^(g3\\.billing\\..+|reviews|events|ticketing\\.events|billing\\.events|places)$"
     },
     {
+      "user": "g4-platform",
+      "vhost": "/",
+      "configure": "^(g4\\..+)$",
+      "write": "^(g4\\..+|system\\.logs)$",
+      "read": "^(g4\\..+|reviews|events|ticketing\\.events|billing\\.events|places)$"
+    },
+    {
       "user": "g5-places",
       "vhost": "/",
       "configure": "^(g5\\..+|places)$",
       "write": "^(g5\\..+|places|system\\.logs)$",
-      "read": "^(g5\\..+|reviews|events|ticketing\\.events|billing\\.events|places)$"
+      "read": "^(g5\\..+|reviews|events|ticketing\\.events|billing\\.events|places|system\\.logs)$"
     }
   ],
   "exchanges": [
@@ -189,6 +204,15 @@
       "arguments": {}
     },
     {
+      "name": "g4.dlx",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
       "name": "g5.dlx",
       "vhost": "/",
       "type": "direct",
@@ -242,6 +266,19 @@
       "vhost": "/",
       "name": "dcn-g3-billing",
       "pattern": "^g3\\.billing\\.",
+      "apply-to": "queues",
+      "priority": 10,
+      "definition": {
+        "max-length": 10000,
+        "max-length-bytes": 52428800,
+        "overflow": "reject-publish",
+        "message-ttl": 604800000
+      }
+    },
+    {
+      "vhost": "/",
+      "name": "dcn-g4-platform",
+      "pattern": "^g4\\.",
       "apply-to": "queues",
       "priority": 10,
       "definition": {

@@ -21,6 +21,7 @@ services:
       - mq_g2-events
       - mq_g3-ticketing
       - mq_g3-billing
+      - mq_g4-platform
       - mq_g5-places
 
   broker:
@@ -56,6 +57,8 @@ secrets:
     file: ../.secrets/mq_g3-ticketing
   mq_g3-billing:
     file: ../.secrets/mq_g3-billing
+  mq_g4-platform:
+    file: ../.secrets/mq_g4-platform
   mq_g5-places:
     file: ../.secrets/mq_g5-places
 
