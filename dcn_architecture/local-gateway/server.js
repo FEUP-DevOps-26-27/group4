@@ -121,6 +121,7 @@ const routes = [
   ['GET', '/users', 'users', false], // ?email= lookup, X-Service-Key checked in the app
   ['GET', '/.well-known/openid-configuration', 'users', false],
   ['GET', '/.well-known/jwks.json', 'users', false],
+  ['GET', '/users/metrics', 'users', false], // Prometheus metrics, public as on AWS
   ['ANY', '/users/+', 'users', true], // {proxy+}: needs at least one segment, so /users itself is not matched
   ['GET', '/admin/+', 'users', true], // admin tools; the Users service checks the caller is a current admin
   ['PATCH', '/admin/+', 'users', true],
