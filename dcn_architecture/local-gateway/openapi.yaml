@@ -1,0 +1,339 @@
+openapi: 3.0.3
+info:
+  title: DCN API Gateway (Group 4)
+  version: 1.0.0
+  description: |
+    The single public entry point of the Event Management System. Every browser and client request goes
+    through it: it checks tokens, applies limits and forwards each route to the group that owns it.
+    Group 4 runs it as an AWS HTTP API (`lib/dcn-stack.ts`); `local-gateway/server.js` is a local copy with
+    the same routes for docker compose.
+
+    **Routing.** Each path prefix belongs to one group's service; the gateway forwards the request
+    unchanged (method, path, query, body) to that service's base URL. This spec lists every routed path
+    and what the gateway itself does on it. The request and response bodies of other groups' routes are
+    defined by their own APIs (see the tags). Any path not listed here answers `404`.
+
+    **Authentication.** Routes marked with `bearerAuth` need `Authorization: Bearer <JWT>`, a token from
+    `POST /users/login`. The gateway checks it (RS256 signature against `/.well-known/jwks.json`, issuer,
+    audience `dcn-event-platform`, expiry) and answers `401` before the request reaches any service.
+
+    **Identity headers.** The gateway removes `X-User-Id`, `X-User-Roles` and `X-Service-Name` sent by the
+    client. For the Users service only, it sets `X-User-Id` (token `sub`) and `X-User-Roles` (token
+    `roles`). Other groups get the token in `Authorization` and must read the user from it.
+
+    **Limits.** On AWS every route is limited to 20 requests a second with bursts of 40, for all callers
+    together; `POST /users/register` to 2 (bursts of 10) and `POST /users/login` to 5 (bursts of 15).
+    Over the limit the gateway answers `429`. The local gateway applies the two login/register limits.
+
+    **Resilience (local gateway).** Each upstream call has a 3 s timeout (`504`). After 3 failures in a
+    row (5xx, timeout or connection error) the circuit breaker for that upstream opens for 15 s and
+    answers `503` with `x-circuit-breaker: OPEN` without calling it; one request then tests it again.
+    The other upstreams are not affected. On AWS, API Gateway's own integration timeout applies.
+
+    **Tracing (local gateway).** `X-Correlation-Id` is read from the request (letters, digits, `.`, `_`,
+    `-`, up to 128 characters) or created, sent to the upstream, returned on every response and written
+    in the gateway's log line, so one request can be followed across services in Loki.
+
+    **CORS.** Browser origins in `frontendOrigins` (`cdk.json`) get CORS headers; preflight requests
+    (`OPTIONS`) are answered by the gateway. Allowed request headers: `authorization`, `content-type`,
+    `idempotency-key`.
+
+    **Errors produced by the gateway itself** have the body `{"message": "..."}` (`application/json`).
+    Errors produced by a service use that service's format.
+  contact:
+    name: DCN Group 4
+servers:
+  - url: https://{apiId}.execute-api.eu-north-1.amazonaws.com
+    description: AWS API Gateway (HTTP API)
+    variables:
+      apiId:
+        default: example
+        description: API Gateway id, see the ApiUrl output of the DcnStack deployment
+  - url: http://localhost:8080
+    description: Local gateway (docker compose)
+
+tags:
+  - name: Gateway
+    description: Endpoints answered by the gateway itself
+  - name: Authentication
+    description: G4 Users service, see `users-service/openapi.yaml`
+  - name: Users
+    description: G4 Users service, see `users-service/openapi.yaml`
+  - name: Admin
+    description: G4 Users service, see `users-service/openapi.yaml`
+  - name: Keys
+    description: G4 Users service, see `users-service/openapi.yaml`
+  - name: Observability
+    description: G4 Users service, see `users-service/openapi.yaml`
+  - name: G1 Reviews
+    description: Reviews and ratings. Forwarded to G1's service (`g1Url` in `cdk.json`).
+    externalDocs:
+      url: https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json
+  - name: G2 Events
+    description: Events and promoters. Forwarded to G2's service (`g2Url` in `cdk.json`).
+    externalDocs:
+      url: https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi
+  - name: G3 Ticketing
+    description: Reservations and tickets. Forwarded to G3's ticketing service (`g3TicketingUrl` in `cdk.json`).
+  - name: G3 Billing
+    description: Payments, invoices and venue charges. Forwarded to G3's billing service (`g3BillingUrl` in `cdk.json`).
+  - name: G5 Places
+    description: Venues. Forwarded to G5's service (`g5Url` in `cdk.json`).
+    externalDocs:
+      url: https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml
+
+# Forwarded operations, one set per group. Each prefix below uses one set for /<prefix> and the same set
+# plus the {proxy} parameter for /<prefix>/{proxy}. The bodies are the owning group's; only what the gateway
+# adds is described here.
+x-forwarded:
+  g1PublicRead: &g1PublicRead
+    get: {summary: Read (no token needed), tags: [G1 Reviews], security: [], responses: &publicResponses {'200': {$ref: '#/components/responses/Forwarded'}, '404': {$ref: '#/components/responses/NotFound'}, '429': {$ref: '#/components/responses/TooManyRequests'}, '503': {$ref: '#/components/responses/ServiceUnavailable'}, '504': {$ref: '#/components/responses/GatewayTimeout'}}}
+    post: {summary: Create, tags: [G1 Reviews], responses: &securedResponses {'200': {$ref: '#/components/responses/Forwarded'}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/NotFound'}, '429': {$ref: '#/components/responses/TooManyRequests'}, '503': {$ref: '#/components/responses/ServiceUnavailable'}, '504': {$ref: '#/components/responses/GatewayTimeout'}}}
+    put: {summary: Replace, tags: [G1 Reviews], responses: *securedResponses}
+    patch: {summary: Update, tags: [G1 Reviews], responses: *securedResponses}
+    delete: {summary: Delete, tags: [G1 Reviews], responses: *securedResponses}
+  g2PublicRead: &g2PublicRead
+    get: {summary: Read (no token needed), tags: [G2 Events], security: [], responses: *publicResponses}
+    post: {summary: Create, tags: [G2 Events], responses: *securedResponses}
+    put: {summary: Replace, tags: [G2 Events], responses: *securedResponses}
+    patch: {summary: Update, tags: [G2 Events], responses: *securedResponses}
+    delete: {summary: Delete, tags: [G2 Events], responses: *securedResponses}
+  g2Secured: &g2Secured
+    get: {summary: Read, tags: [G2 Events], responses: *securedResponses}
+    post: {summary: Create, tags: [G2 Events], responses: *securedResponses}
+    put: {summary: Replace, tags: [G2 Events], responses: *securedResponses}
+    patch: {summary: Update, tags: [G2 Events], responses: *securedResponses}
+    delete: {summary: Delete, tags: [G2 Events], responses: *securedResponses}
+  g3Ticketing: &g3Ticketing
+    get: {summary: Read, tags: [G3 Ticketing], responses: *securedResponses}
+    post: {summary: Create, tags: [G3 Ticketing], responses: *securedResponses}
+    put: {summary: Replace, tags: [G3 Ticketing], responses: *securedResponses}
+    patch: {summary: Update, tags: [G3 Ticketing], responses: *securedResponses}
+    delete: {summary: Delete, tags: [G3 Ticketing], responses: *securedResponses}
+  g3Billing: &g3Billing
+    get: {summary: Read, tags: [G3 Billing], responses: *securedResponses}
+    post: {summary: Create, tags: [G3 Billing], responses: *securedResponses}
+    put: {summary: Replace, tags: [G3 Billing], responses: *securedResponses}
+    patch: {summary: Update, tags: [G3 Billing], responses: *securedResponses}
+    delete: {summary: Delete, tags: [G3 Billing], responses: *securedResponses}
+  g5Places: &g5Places
+    get: {summary: Read, tags: [G5 Places], responses: *securedResponses}
+    post: {summary: Create, tags: [G5 Places], responses: *securedResponses}
+    put: {summary: Replace, tags: [G5 Places], responses: *securedResponses}
+    patch: {summary: Update, tags: [G5 Places], responses: *securedResponses}
+    delete: {summary: Delete, tags: [G5 Places], responses: *securedResponses}
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ---- Answered by the gateway itself ----
+  /metrics:
+    get:
+      operationId: getGatewayMetrics
+      tags: [Gateway]
+      summary: Gateway metrics (local gateway)
+      description: |
+        Prometheus metrics of the local gateway: `http_requests_total`, `http_errors_total` and
+        `http_request_duration_seconds` by method, matched route and status, plus Node.js process metrics.
+        Not counted in those metrics itself. Not available on AWS (use CloudWatch there).
+      servers:
+        - url: http://localhost:8080
+          description: Local gateway (docker compose)
+      security: []
+      responses:
+        '200':
+          description: Metrics in the Prometheus text exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: |
+                  # HELP http_requests_total Total number of HTTP requests handled by the gateway
+                  # TYPE http_requests_total counter
+                  http_requests_total{method="GET",route="/events",status_code="200"} 3
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ---- G4 Users service (defined in users-service/openapi.yaml) ----
+  /users/register:
+    $ref: '../users-service/openapi.yaml#/paths/~1users~1register'
+  /users/login:
+    $ref: '../users-service/openapi.yaml#/paths/~1users~1login'
+  /users:
+    $ref: '../users-service/openapi.yaml#/paths/~1users'
+  /users/metrics:
+    $ref: '../users-service/openapi.yaml#/paths/~1users~1metrics'
+  /users/{userId}:
+    $ref: '../users-service/openapi.yaml#/paths/~1users~1{userId}'
+  /users/{userId}/roles:
+    $ref: '../users-service/openapi.yaml#/paths/~1users~1{userId}~1roles'
+  /admin/users:
+    $ref: '../users-service/openapi.yaml#/paths/~1admin~1users'
+  /admin/users/{userId}:
+    $ref: '../users-service/openapi.yaml#/paths/~1admin~1users~1{userId}'
+  /admin/audit:
+    $ref: '../users-service/openapi.yaml#/paths/~1admin~1audit'
+  /admin/stats:
+    $ref: '../users-service/openapi.yaml#/paths/~1admin~1stats'
+  /.well-known/openid-configuration:
+    $ref: '../users-service/openapi.yaml#/paths/~1.well-known~1openid-configuration'
+  /.well-known/jwks.json:
+    $ref: '../users-service/openapi.yaml#/paths/~1.well-known~1jwks.json'
+
+  # ---- G1 Reviews ----
+  /reviews: *g1PublicRead
+  /reviews/{proxy}: {<<: *g1PublicRead, parameters: [$ref: '#/components/parameters/Proxy']}
+  /ratings: *g1PublicRead
+  /ratings/{proxy}: {<<: *g1PublicRead, parameters: [$ref: '#/components/parameters/Proxy']}
+
+  # ---- G2 Events ----
+  /events: *g2PublicRead
+  /events/{proxy}: {<<: *g2PublicRead, parameters: [$ref: '#/components/parameters/Proxy']}
+  /promoters: *g2Secured
+  /promoters/{proxy}: {<<: *g2Secured, parameters: [$ref: '#/components/parameters/Proxy']}
+  /me: *g2Secured
+  /me/{proxy}: {<<: *g2Secured, parameters: [$ref: '#/components/parameters/Proxy']}
+
+  # ---- G3 Ticketing ----
+  /reservations: *g3Ticketing
+  /reservations/{proxy}: {<<: *g3Ticketing, parameters: [$ref: '#/components/parameters/Proxy']}
+  /tickets: *g3Ticketing
+  /tickets/{proxy}: {<<: *g3Ticketing, parameters: [$ref: '#/components/parameters/Proxy']}
+  /ticketing: *g3Ticketing
+  /ticketing/{proxy}: {<<: *g3Ticketing, parameters: [$ref: '#/components/parameters/Proxy']}
+
+  # ---- G3 Billing ----
+  /payments: *g3Billing
+  /payments/{proxy}: {<<: *g3Billing, parameters: [$ref: '#/components/parameters/Proxy']}
+  /invoices: *g3Billing
+  /invoices/{proxy}: {<<: *g3Billing, parameters: [$ref: '#/components/parameters/Proxy']}
+  /venue-charges: *g3Billing
+  /venue-charges/{proxy}: {<<: *g3Billing, parameters: [$ref: '#/components/parameters/Proxy']}
+
+  # ---- G5 Places ----
+  /venues: *g5Places
+  /venues/{proxy}: {<<: *g5Places, parameters: [$ref: '#/components/parameters/Proxy']}
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        RS256 JWT from `POST /users/login`, checked by the gateway: signature (key from
+        `/.well-known/jwks.json`), issuer (the gateway's own URL), audience `dcn-event-platform` and expiry.
+    serviceKey:
+      type: apiKey
+      in: header
+      name: X-Service-Key
+      description: |
+        Shared key for service-to-service calls to the Users service. Not checked by the gateway: the Users
+        service checks it (`GET /users?email=`, and the Users Function URL).
+
+  parameters:
+    Proxy:
+      name: proxy
+      in: path
+      required: true
+      description: |
+        The rest of the path, one or more segments, forwarded as it is (`{proxy+}` on AWS). For example
+        `42` or `42/bookings`: `GET /venues/42/bookings` reaches G5 as `GET /venues/42/bookings`.
+      schema:
+        type: string
+      example: '42'
+
+  headers:
+    CorrelationId:
+      description: The request's correlation ID, from the request or created by the gateway (local gateway)
+      schema:
+        type: string
+        example: 3f1c2a9e-8d4b-4c1e-9f0a-2b7d6e5c4a31
+
+  schemas:
+    GatewayError:
+      type: object
+      description: Error body produced by the gateway itself
+      required: [message]
+      properties:
+        message:
+          type: string
+          example: Unauthorized
+
+  responses:
+    Forwarded:
+      description: |
+        Answer of the owning group's service, passed through unchanged (status, headers and body). See its
+        API for the possible statuses and bodies.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+    Unauthorized:
+      description: Missing, invalid or expired token. Returned by the gateway; the service is not called.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GatewayError'
+          example:
+            message: Unauthorized
+    NotFound:
+      description: No route matches this method and path (or the service itself answered 404).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GatewayError'
+          example:
+            message: Not Found
+    TooManyRequests:
+      description: The route's request limit was reached. Returned by the gateway; the service is not called.
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GatewayError'
+          example:
+            message: Too Many Requests
+    ServiceUnavailable:
+      description: |
+        The owning service could not be used: it refused the connection, its circuit breaker is open
+        (local gateway, with header `x-circuit-breaker: OPEN`), or its address is not configured (local
+        gateway, when its `G*_URL` is not set).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+        x-circuit-breaker:
+          description: '`OPEN` when the circuit breaker answered (local gateway)'
+          schema:
+            type: string
+            enum: [OPEN]
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GatewayError'
+          examples:
+            unreachable:
+              value:
+                message: Service Unavailable
+            breakerOpen:
+              value:
+                message: Circuit breaker open for upstream
+    GatewayTimeout:
+      description: The owning service did not answer within the timeout (3 s on the local gateway).
+      headers:
+        X-Correlation-Id:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/GatewayError'
+          example:
+            message: Gateway Timeout

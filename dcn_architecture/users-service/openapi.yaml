@@ -21,12 +21,14 @@ info:
   contact:
     name: DCN Group 4
 servers:
-  - url: https://{apiId}.execute-api.eu-west-1.amazonaws.com
+  - url: https://{apiId}.execute-api.eu-north-1.amazonaws.com
     description: AWS API Gateway (HTTP API), the only public entry point
     variables:
       apiId:
         default: example
         description: API Gateway id, see the ApiUrl output of the DcnStack deployment
+  - url: http://localhost:8080
+    description: Local gateway (docker compose), same routes and token checks as the AWS one
 
 tags:
   - name: Authentication
@@ -37,6 +39,8 @@ tags:
     description: Account directory, suspensions, activity log and statistics (admin only)
   - name: Keys
     description: Discovery document and key set used by the Gateway's JWT authorizer
+  - name: Observability
+    description: Prometheus metrics
 
 paths:
   /users/register:
@@ -72,16 +76,24 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
         '429':
-          description: Too many accounts created from this IP address recently
+          description: |
+            Too many requests. Either too many accounts were created from this IP address recently
+            (`application/problem+json`, with `Retry-After`), or the Gateway's limit for this route was
+            reached (`application/json`; 2 requests a second for all callers together, bursts of 10).
           headers:
             Retry-After:
-              description: Seconds until another account can be created
+              description: Seconds until another account can be created (per-IP limit only)
               schema:
                 type: integer
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+              example:
+                message: Too Many Requests
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -119,6 +131,16 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '403':
           $ref: '#/components/responses/OriginNotAllowed'
+        '429':
+          description: |
+            The Gateway's limit for this route was reached: 5 requests a second for all callers together,
+            bursts of 15. Returned by the Gateway, before the service.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayError'
+              example:
+                message: Too Many Requests
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -129,7 +151,25 @@ paths:
       summary: Look up a user by email (internal)
       description: |
         For service-to-service calls only. The route is public at the Gateway but the service
-        rejects any call without a valid `X-Service-Key`.
+        rejects any call without a valid `X-Service-Key`. Other groups' servers can also call it
+        directly on the Users Function URL (second server), without going through the Gateway.
+      servers: &lookupServers
+        - url: https://{apiId}.execute-api.eu-north-1.amazonaws.com
+          description: AWS API Gateway (HTTP API)
+          variables:
+            apiId:
+              default: example
+              description: API Gateway id, see the ApiUrl output of the DcnStack deployment
+        - url: https://{functionUrlId}.lambda-url.eu-north-1.on.aws
+          description: |
+            Users Function URL (UsersFunctionUrl output of DcnStack), for other groups' servers only.
+            Answers only the service-key lookups; ignores X-User-* headers and has no register or login.
+          variables:
+            functionUrlId:
+              default: example
+              description: Function URL id, see the UsersFunctionUrl output of the DcnStack deployment
+        - url: http://localhost:8082
+          description: Local stand-in for the Function URL (docker compose service users-direct)
       security:
         - serviceKey: []
       parameters:
@@ -162,7 +202,10 @@ paths:
       operationId: getUserProfile
       tags: [Users]
       summary: Get a user profile
-      description: Allowed for the account owner (Bearer token) or for an internal service (`X-Service-Key`).
+      description: |
+        Allowed for the account owner (Bearer token) or for an internal service (`X-Service-Key`).
+        On the Function URL (second server) only the `X-Service-Key` form works.
+      servers: *lookupServers
       security:
         - bearerAuth: []
         - serviceKey: []
@@ -462,6 +505,50 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /users/metrics:
+    get:
+      operationId: getMetricsViaGateway
+      tags: [Observability]
+      summary: Prometheus metrics (through the Gateway)
+      description: |
+        The service's metrics in the Prometheus text format: request counts, errors and latency by route,
+        plus Node.js process metrics. Public at the Gateway (no token). On the Function URL it needs
+        `X-Service-Key` and otherwise answers 404, as if the route did not exist.
+      security:
+        - {}
+        - serviceKey: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Metrics'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /metrics:
+    get:
+      operationId: getMetrics
+      tags: [Observability]
+      summary: Prometheus metrics (Function URL)
+      description: |
+        Same metrics as `GET /users/metrics`. Not routed at the Gateway (there `GET /metrics` is the
+        Gateway's own metrics). On the Function URL it needs `X-Service-Key` and otherwise answers 404.
+        Prometheus scrapes it this way locally (job `users-direct`).
+      servers:
+        - url: https://{functionUrlId}.lambda-url.eu-north-1.on.aws
+          description: Users Function URL (UsersFunctionUrl output of DcnStack)
+          variables:
+            functionUrlId:
+              default: example
+              description: Function URL id, see the UsersFunctionUrl output of the DcnStack deployment
+        - url: http://localhost:8082
+          description: Local stand-in for the Function URL (docker compose service users-direct)
+      security:
+        - serviceKey: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Metrics'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /.well-known/openid-configuration:
     get:
@@ -803,6 +890,16 @@ components:
           example: Unauthorized
 
   responses:
+    Metrics:
+      description: Metrics in the Prometheus text exposition format (version 0.0.4)
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: |
+              # HELP http_requests_total Total number of HTTP requests handled by the users service
+              # TYPE http_requests_total counter
+              http_requests_total{method="POST",route="/users/login",status_code="200"} 12
     BadRequest:
       description: Invalid or missing input
       content:
