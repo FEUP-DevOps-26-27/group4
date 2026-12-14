@@ -39,8 +39,16 @@ export function initSecrets(dir = DEFAULT_DIR, log = console.log) {
       if (readdirSync(file).length) throw new Error(`${file} is a folder with files in it, not a secret: move it away`);
       rmdirSync(file);
     }
-    if (existsSync(file) && readFileSync(file, 'utf8').trim()) {
-      log(`kept ${name}`);
+    const current = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    if (current.trim()) {
+      // A value saved by an editor often ends in a line break. Postgres and Grafana read the file with shell
+      // $(...), which drops "\n" but keeps "\r": the password would differ from the one the Users service sends.
+      if (current !== current.trimEnd()) {
+        writeFileSync(file, current.trimEnd());
+        log(`normalized ${name} (removed the trailing line break)`);
+      } else {
+        log(`kept ${name}`);
+      }
       continue;
     }
     // 0o644, not 0o600: the containers read these as non-root users (grafana, nobody, rabbitmq), and on Linux

@@ -65,6 +65,16 @@ test('refuses a non-empty folder in place of a secret, naming it', () => {
   assert.equal(readFileSync(join(dir, 'db_password', 'keep-me'), 'utf8'), 'x');
 });
 
+test('strips a line break saved by an editor (CRLF) from a kept value', () => {
+  // Postgres and Grafana read the file with shell $(...), which drops "\n" but keeps "\r".
+  const dir = freshDir();
+  run(dir);
+  writeFileSync(join(dir, 'db_password'), 'my-own-password\r\n');
+  const out = run(dir);
+  assert.equal(readFileSync(join(dir, 'db_password'), 'utf8'), 'my-own-password');
+  assert.match(out, /normalized db_password/);
+});
+
 test('never prints a secret value', () => {
   const dir = freshDir();
   const out = run(dir);
