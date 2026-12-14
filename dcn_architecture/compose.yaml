@@ -193,7 +193,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.13.3
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     secrets:
       - service_key # sent to users-direct when scraping its /metrics (see prometheus.yml)
     volumes:
@@ -204,7 +204,7 @@ services:
   grafana:
     image: grafana/grafana:13.3.2
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     secrets:
       - grafana_admin_password
     environment:
