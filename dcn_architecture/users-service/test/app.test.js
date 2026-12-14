@@ -779,3 +779,30 @@ describe('general behaviour', () => {
     expect(res.headers['x-powered-by']).toBeUndefined();
   });
 });
+describe('log records for G5 (system.logs)', () => {
+  const real = app.locals.logPublisher;
+  afterEach(() => { app.locals.logPublisher = real; });
+
+  test('is disabled when AMQP_HOST is not set', () => {
+    expect(real.stats()).toMatchObject({ enabled: false });
+  });
+
+  test('each request log line also goes to the log publisher, with its correlation ID', async () => {
+    const publish = jest.fn();
+    app.locals.logPublisher = { publish };
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const res = await request(app).get('/nope').set('X-Correlation-Id', 'corr-404');
+    expect(res.status).toBe(404);
+    await new Promise((r) => setImmediate(r)); // the log is written on 'finish'
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({
+      level: 'warn', service: 'users-service', correlationId: 'corr-404', method: 'GET', path: '/nope', status: 404,
+    }));
+  });
+
+  test('a failing publisher never breaks the response', async () => {
+    app.locals.logPublisher = { publish: () => { throw new Error('broker gone'); } };
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    const res = await request(app).get('/nope');
+    expect(res.status).toBe(404);
+  });
+});

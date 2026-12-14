@@ -4,6 +4,7 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { env, secrets, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles } = require('./lib');
 const { metricsMiddleware, metricsHandler } = require('./metrics');
+const { logPublisherFromEnv } = require('./log-publisher');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -13,6 +14,9 @@ const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10); // equalises logi
 
 const app = express();
 app.disable('x-powered-by');
+// Warnings and errors also go to the shared broker (system.logs), where G5 stores the whole system's logs.
+// Disabled unless AMQP_HOST is set (see log-publisher.js).
+app.locals.logPublisher = logPublisherFromEnv(process.env, 'users-service');
 
 // Correlation ID + structured request log (one JSON line on stdout per request, collected by Promtail -> Loki).
 // The ID comes from the gateway's X-Correlation-ID header, or is generated when the service is called directly.
@@ -25,7 +29,7 @@ app.use((req, res, next) => {
   const started = Date.now();
   res.on('finish', () => {
     const status = res.statusCode;
-    console.log(JSON.stringify({
+    const record = {
       ts: new Date().toISOString(),
       level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
       service: 'users-service',
@@ -35,7 +39,13 @@ app.use((req, res, next) => {
       status,
       durationMs: Date.now() - started,
       error: res.locals.logError, // set by the error handler below for unexpected errors
-    }));
+    };
+    console.log(JSON.stringify(record));
+    try {
+      req.app.locals.logPublisher.publish(record);
+    } catch {
+      // A log that cannot be sent must never affect the request.
+    }
   });
   return next();
 });
