@@ -8,6 +8,7 @@ const https = require('https');
 const { createRemoteJWKSet, jwtVerify } = require('jose');
 const { randomUUID } = require('node:crypto');
 const client = require('prom-client');
+const { logPublisherFromEnv } = require('./log-publisher');
 
 const env = process.env;
 const PORT = Number(env.PORT || 8080);
@@ -157,9 +158,14 @@ function matchRoute(method, path) {
   return best;
 }
 
-// Structured logs: one JSON object per line on stdout (collected by Promtail and shipped to Loki).
+// Structured logs: one JSON object per line on stdout (collected by Promtail and shipped to Loki). Warnings and
+// errors also go to the shared broker (system.logs), where G5 stores the whole system's logs; disabled unless
+// AMQP_HOST is set (see log-publisher.js).
+const logPublisher = logPublisherFromEnv(env, 'gateway');
 function logJson(level, fields) {
-  console.log(JSON.stringify({ ts: new Date().toISOString(), level, service: 'gateway', ...fields }));
+  const record = { ts: new Date().toISOString(), level, service: 'gateway', ...fields };
+  console.log(JSON.stringify(record));
+  logPublisher.publish(record); // never throws
 }
 
 // API Gateway's own error bodies look like this.

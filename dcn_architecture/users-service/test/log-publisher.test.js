@@ -182,3 +182,8 @@ describe('logPublisherFromEnv', () => {
     await pub.close();
   });
 });
+
+test('the local gateway has an identical copy of log-publisher.js', () => {
+  const read = (p) => fs.readFileSync(path.join(__dirname, p), 'utf8').replace(/\r\n/g, '\n');
+  expect(read('../../local-gateway/log-publisher.js')).toBe(read('../src/log-publisher.js'));
+});
