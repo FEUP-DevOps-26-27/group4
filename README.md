@@ -67,9 +67,13 @@ If a port is already in use on your machine, stop whatever uses it. The ports ar
 **Upgrading from a version with fixed passwords** (before the `.secrets/` folder): your database still has the old password, and the Users service logs `password authentication failed`. Either delete the local data with `docker compose down -v`, or keep it and set the new password:
 
 ```bash
-docker compose exec db sh -c 'psql -U dcn_admin -d users -c "ALTER USER dcn_admin PASSWORD '"'"'$(cat /run/secrets/db_password)'"'"'"'
+echo "ALTER USER dcn_admin PASSWORD :'pw';" | docker compose exec -T db sh -c 'psql -U dcn_admin -d users -v pw=$(cat /run/secrets/db_password)'
 docker compose restart users users-direct
 ```
+
+Both lines work as they are in bash and in PowerShell. The password is read inside the container, so it never appears on your command line.
+
+Keep each secret file to a single line. `init-secrets.mjs` removes a trailing line break if an editor adds one.
 
 ---
 
