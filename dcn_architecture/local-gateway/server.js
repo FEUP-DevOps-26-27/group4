@@ -332,5 +332,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`Local API gateway on :${PORT} (issuer ${ISSUER})`));
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
+// Started only when run (node server.js); test/ loads this file for the route table without a server.
+if (require.main === module) {
+  server.listen(PORT, () => console.log(`Local API gateway on :${PORT} (issuer ${ISSUER})`));
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
+}
+
+module.exports = { routes, matchRoute };
