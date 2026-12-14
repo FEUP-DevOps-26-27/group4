@@ -11,8 +11,8 @@ services:
     # broker has written its .erlang.cookie, write one as root, and the broker then dies with "eacces".
     user: rabbitmq
     ports:
-      - "127.0.0.1:5672:5672"   # AMQP (the real broker uses AMQPS on 5671)
-      - "127.0.0.1:15672:15672" # web UI
+      - "127.0.0.1:${BROKER_PORT:-5672}:5672"         # AMQP (the real broker uses AMQPS on 5671)
+      - "127.0.0.1:${BROKER_UI_PORT:-15672}:15672"    # web UI
     volumes:
       - ./rabbitmq.conf:/etc/rabbitmq/conf.d/90-dcn.conf:ro
       - ./definitions.json:/etc/rabbitmq/dcn-definitions.json:ro

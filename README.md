@@ -50,7 +50,19 @@ The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) expla
 
 Also different on AWS: every route shares a limit of 20 requests a second (bursts of 40), each network can create only 5 accounts an hour, Group 4 grants the roles (send us the emails), and your service must have a public HTTPS address.
 
-If a port is already in use on your machine, stop whatever uses it. The ports are 8080, 8081, 8082, 5672, 15672, 55432, 9090 (Prometheus) and 3001 (Grafana).
+If a port is already in use on your machine, stop whatever uses it, or move ours with the variable next to it:
+
+| Port | What | Variable |
+|---|---|---|
+| 8080 | Gateway | `GATEWAY_PORT` |
+| 8081 | Adminer | `ADMINER_PORT` |
+| 8082 | Users lookup | `USERS_DIRECT_PORT` |
+| 5672, 15672 | RabbitMQ, its web UI | `BROKER_PORT`, `BROKER_UI_PORT` |
+| 55432 | PostgreSQL | `DB_HOST_PORT` |
+| 9090 | Prometheus | `PROMETHEUS_PORT` |
+| 3001 | Grafana | `GRAFANA_PORT` |
+
+For example `GRAFANA_PORT=3005 docker compose up -d`. Tokens keep the issuer `http://localhost:8080` whatever `GATEWAY_PORT` is.
 
 ---
 
