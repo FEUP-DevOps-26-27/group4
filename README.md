@@ -56,10 +56,11 @@ If a port is already in use on your machine, stop whatever uses it. The ports ar
 
 ## Group 4's own notes
 
-| Folder | What it is |
+| File/Folder | What it is |
 |---|---|
 | [`frontend/`](frontend/) | React + Vite web app, runs locally |
 | [`dcn_architecture/`](dcn_architecture/) | AWS CDK infrastructure + Users service. Deploys to AWS, or runs locally with Docker. See its [README](dcn_architecture/README.md). |
+|[`dcn_architecture/RESILIENCE_OBSERVABILITY.md`](dcn_architecture/RESILIENCE_OBSERVABILITY.md)| Shows what has been implemented and how to test it in terms of resilience and observability patterns|
 
 ## Frontend status
 
