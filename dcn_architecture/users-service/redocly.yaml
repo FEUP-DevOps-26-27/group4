@@ -5,3 +5,5 @@ rules:
   operation-4xx-response: off
   # Academic project, no license to declare.
   info-license: off
+  # The localhost servers are the docker compose stack (gateway on 8080, Function URL stand-in on 8082).
+  no-server-example.com: off

@@ -27,6 +27,8 @@ servers:
       apiId:
         default: example
         description: API Gateway id, see the ApiUrl output of the DcnStack deployment
+  - url: http://localhost:8080
+    description: Local gateway (docker compose), same routes and token checks as the AWS one
 
 tags:
   - name: Authentication
@@ -129,7 +131,25 @@ paths:
       summary: Look up a user by email (internal)
       description: |
         For service-to-service calls only. The route is public at the Gateway but the service
-        rejects any call without a valid `X-Service-Key`.
+        rejects any call without a valid `X-Service-Key`. Other groups' servers can also call it
+        directly on the Users Function URL (second server), without going through the Gateway.
+      servers: &lookupServers
+        - url: https://{apiId}.execute-api.eu-north-1.amazonaws.com
+          description: AWS API Gateway (HTTP API)
+          variables:
+            apiId:
+              default: example
+              description: API Gateway id, see the ApiUrl output of the DcnStack deployment
+        - url: https://{functionUrlId}.lambda-url.eu-north-1.on.aws
+          description: |
+            Users Function URL (UsersFunctionUrl output of DcnStack), for other groups' servers only.
+            Answers only the service-key lookups; ignores X-User-* headers and has no register or login.
+          variables:
+            functionUrlId:
+              default: example
+              description: Function URL id, see the UsersFunctionUrl output of the DcnStack deployment
+        - url: http://localhost:8082
+          description: Local stand-in for the Function URL (docker compose service users-direct)
       security:
         - serviceKey: []
       parameters:
@@ -162,7 +182,10 @@ paths:
       operationId: getUserProfile
       tags: [Users]
       summary: Get a user profile
-      description: Allowed for the account owner (Bearer token) or for an internal service (`X-Service-Key`).
+      description: |
+        Allowed for the account owner (Bearer token) or for an internal service (`X-Service-Key`).
+        On the Function URL (second server) only the `X-Service-Key` form works.
+      servers: *lookupServers
       security:
         - bearerAuth: []
         - serviceKey: []
