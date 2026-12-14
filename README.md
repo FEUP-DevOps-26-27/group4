@@ -212,7 +212,7 @@ Changes made in Adminer apply to the database immediately. To start over with an
 2. Create `frontend/.env.local` (it is git-ignored):
 
    ```
-   VITE_API_URL=https://<id>.execute-api.eu-west-1.amazonaws.com
+   VITE_API_URL=https://<id>.execute-api.eu-north-1.amazonaws.com
    ```
 
 3. Restart `npm run dev`. The "Demo backend" banner disappears, and the Status page shows "Live gateway".

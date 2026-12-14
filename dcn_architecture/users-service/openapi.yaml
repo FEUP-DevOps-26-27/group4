@@ -21,7 +21,7 @@ info:
   contact:
     name: DCN Group 4
 servers:
-  - url: https://{apiId}.execute-api.eu-west-1.amazonaws.com
+  - url: https://{apiId}.execute-api.eu-north-1.amazonaws.com
     description: AWS API Gateway (HTTP API), the only public entry point
     variables:
       apiId:
