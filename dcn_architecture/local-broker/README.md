@@ -46,6 +46,49 @@ Local URL: `amqp://<user>:<local password>@localhost:5672`
 - **Limits per queue**: 10,000 messages or 50 MB (new messages are then rejected), and unread messages expire
   after 7 days. **Per user**: 10 connections, 50 channels.
 
+## Log records (`system.logs`)
+
+G5 (Places) stores the logs of the whole system. Every service publishes its **warnings and errors** (not
+every request) to the topic exchange `system.logs`; only `g5-places` can read it.
+
+**Routing key:** `<group>.<service>.<level>`, for example `g4.gateway.error` or `g3.billing.warn`. Levels are
+`warn` and `error`. G5 binds one queue with `#` to receive everything, or narrower keys such as `*.*.error`.
+
+**Message:** JSON (`content-type: application/json`, AMQP `type` `LogRecord`), in the same envelope as the
+other messages between groups:
+
+```json
+{
+  "messageId": "8a1c4f0e-2b7d-4c1e-9f0a-3d5e6c7b8a91",
+  "type": "LogRecord",
+  "occurredAt": "2026-12-14T10:00:01.000Z",
+  "schemaVersion": 1,
+  "payload": {
+    "group": "g4",
+    "service": "gateway",
+    "level": "warn",
+    "correlationId": "3f1c2a9e-8d4b-4c1e-9f0a-2b7d6e5c4a31",
+    "method": "GET",
+    "path": "/venues/42",
+    "status": 401,
+    "durationMs": 3,
+    "error": "Unauthorized"
+  }
+}
+```
+
+`group`, `service` and `level` are always present. `correlationId` is the request's `X-Correlation-Id`, so G5
+can follow one request across services. The other fields are what the service logs, and may differ between
+services.
+
+**Publishing rules:** a log record must never slow down or break a request. Publish without waiting for an
+answer, keep records in memory while the broker is down (a bounded number, oldest dropped first) and send them
+when it is back. The `system.logs` queue that G5 declares has the same limits as any other queue (10,000
+messages or 50 MB, then new messages are rejected), so do not publish one record per request.
+
+G4's gateway and Users service do this with `users-service/src/log-publisher.js` (copied to
+`local-gateway/`); any group can copy it. Locally, set `LOG_PUBLISH_MIN_LEVEL=error` to send errors only.
+
 ## Moving to the shared broker
 
 Read the broker settings from environment variables, never from code, so only the values change:
