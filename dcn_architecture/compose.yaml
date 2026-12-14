@@ -31,6 +31,10 @@ secrets:
   grafana_admin_password:
     file: ./.secrets/grafana_admin_password
 
+# Deliberate CI gate test: an old fixed password is back (reverted in the next commit).
+x-local-secrets:
+  DB_PASSWORD: local-dev-password
+
 x-needs-secrets: &needs-secrets
   secrets-check:
     condition: service_completed_successfully
