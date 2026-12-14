@@ -85,8 +85,9 @@ function createLogPublisher({
 
   async function open() {
     if (closed) return;
+    let c = null;
     try {
-      const c = await connect(url);
+      c = await connect(url);
       if (closed) { await c.close().catch(() => {}); return; }
       c.on('error', () => {}); // 'close' follows; without a listener an 'error' would crash the process
       c.on('close', () => { if (conn === c) lost(); });
@@ -97,6 +98,7 @@ function createLogPublisher({
       attempt = 0;
       flush();
     } catch {
+      if (c && conn !== c) c.close().catch(() => {}); // opened, but no channel: do not leave it open
       schedule();
     }
   }

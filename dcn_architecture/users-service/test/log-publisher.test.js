@@ -133,6 +133,22 @@ describe('createLogPublisher', () => {
     expect(broker.connects).toBe(after);
   });
 
+  test('closes a connection whose channel could not be opened, then retries', async () => {
+    const broker = fakeBroker();
+    const real = broker.connect;
+    let first = true;
+    broker.connect = jest.fn(async (url) => {
+      const conn = await real(url);
+      if (first) { first = false; conn.createChannel = jest.fn(async () => { throw new Error('channel refused'); }); }
+      return conn;
+    });
+    const pub = make(broker);
+    await until(() => pub.stats().connected);
+    expect(broker.connections[0].close).toHaveBeenCalled();
+    expect(broker.connections).toHaveLength(2);
+    await pub.close();
+  });
+
   test('minLevel error ignores warnings', async () => {
     const broker = fakeBroker();
     const pub = make(broker, { minLevel: 'error' });
