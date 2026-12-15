@@ -2,23 +2,33 @@
 
 ## Other groups: run our platform on your machine
 
-You only need Docker. One command starts a local copy of everything Group 4 runs for you: the API Gateway, the Users service that signs logins, and the RabbitMQ broker with your group's user.
+You need Docker and Node.js 22+. Two commands start a local copy of everything Group 4 runs for you: the API Gateway, the Users service that signs logins, and the RabbitMQ broker with your group's user.
 
 ```bash
 git clone https://github.com/FEUP-DevOps-26-27/group4.git
 cd group4
+node dcn_architecture/scripts/init-secrets.mjs   # once: creates this machine's passwords
 docker compose up -d --build
 ```
 
 The first start takes about a minute. `docker compose down` stops it, and `docker compose down -v` also deletes all accounts, queues and messages.
 
+**Passwords and keys.** None is written in this repository. `init-secrets.mjs` creates random ones, one file each, in `dcn_architecture/.secrets/` (git-ignored, and different on every machine). Running it again keeps the existing ones. To read one:
+
+```bash
+cat dcn_architecture/.secrets/mq_g3-ticketing                 # bash, macOS, Linux
+Get-Content dcn_architecture\.secrets\mq_g3-ticketing         # PowerShell
+```
+
 | What | Address | Login |
 |---|---|---|
 | API Gateway: same routes and token checks as on AWS | http://localhost:8080 | Create an account with `POST /users/register` `{ "name", "email", "password" }`, then sign in with `POST /users/login` |
 | Token keys (JWKS) | http://localhost:8080/.well-known/jwks.json | Tokens here have issuer `http://localhost:8080` |
-| RabbitMQ (AMQP) | `amqp://<user>:local-<user>-password@localhost:5672` | Your user, e.g. `g3-ticketing`: see the [broker README](dcn_architecture/local-broker/README.md) |
-| RabbitMQ web UI | http://localhost:15672 | `dcn_admin` / `local-dev-password` |
-| Users lookup, for your server only: `GET /users/{userId}` and `GET /users?email=` | http://localhost:8082 | Header `X-Service-Key: local-dev-service-key` |
+| RabbitMQ (AMQP) | `amqp://<user>:<password>@localhost:5672` | Your user, e.g. `g3-ticketing`, and its password in `.secrets/mq_<user>`: see the [broker README](dcn_architecture/local-broker/README.md) |
+| RabbitMQ web UI | http://localhost:15672 | `dcn_admin` / `.secrets/mq_admin_password` |
+| Users lookup, for your server only: `GET /users/{userId}` and `GET /users?email=` | http://localhost:8082 | Header `X-Service-Key: <.secrets/service_key>` |
+
+Give your service these values through its own environment variables (for example from your `.env`), not written in your code.
 
 **Send requests to your own service.** Start your service on your machine, then start ours with its address. For example, if G5's service listens on port 4005:
 
@@ -45,12 +55,25 @@ The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) expla
 |---|---|---|
 | Token issuer (`iss`) and JWKS | `http://localhost:8080` | the Gateway address |
 | Broker URL | `amqp://<user>:<password>@localhost:5672` | `amqps://<user>:<password>@<address>:5671` (TLS) |
-| Broker password | `local-<user>-password` | sent to your group privately |
-| Users lookup address and `X-Service-Key` | `http://localhost:8082`, `local-dev-service-key` | the Users service address, and a key sent privately |
+| Broker password | `dcn_architecture/.secrets/mq_<user>` on your machine | sent to your group privately (kept in AWS SSM Parameter Store) |
+| Users lookup address and `X-Service-Key` | `http://localhost:8082`, `dcn_architecture/.secrets/service_key` | the Users service address, and a key sent privately |
 
 Also different on AWS: every route shares a limit of 20 requests a second (bursts of 40), each network can create only 5 accounts an hour, Group 4 grants the roles (send us the emails), and your service must have a public HTTPS address.
 
-If a port is already in use on your machine, stop whatever uses it. The ports are 8080, 8081, 8082, 5672, 15672, 55432, 9090 (Prometheus) and 3001 (Grafana).
+If a port is already in use on your machine, stop whatever uses it. The ports are 8080, 8081, 8082, 5672, 15672, 55432, 9090 (Prometheus) and 3001 (Grafana). The database, Adminer and Users lookup ports can be moved: see `DB_HOST_PORT`, `ADMINER_PORT` and `USERS_DIRECT_PORT` in [`dcn_architecture/.env.example`](dcn_architecture/.env.example). On Windows, `docker compose up` can fail with "bind: An attempt was made to access a socket in a way forbidden by its access permissions" even though nothing uses the port: Windows has reserved it (see `netsh interface ipv4 show excludedportrange protocol=tcp`). Pick another port.
+
+**If `docker compose up` says a secret is missing** (service `secrets-check` or `broker-init` fails), run `node dcn_architecture/scripts/init-secrets.mjs` and start again.
+
+**Upgrading from a version with fixed passwords** (before the `.secrets/` folder): your database still has the old password, and the Users service logs `password authentication failed`. Either delete the local data with `docker compose down -v`, or keep it and set the new password:
+
+```bash
+echo "ALTER USER dcn_admin PASSWORD :'pw';" | docker compose exec -T db sh -c 'psql -U dcn_admin -d users -v pw=$(cat /run/secrets/db_password)'
+docker compose restart users users-direct
+```
+
+Both lines work as they are in bash and in PowerShell. The password is read inside the container, so it never appears on your command line.
+
+Keep each secret file to a single line. `init-secrets.mjs` removes a trailing line break if an editor adds one.
 
 ---
 
@@ -177,6 +200,7 @@ Requires Docker Desktop.
 
 ```bash
 cd dcn_architecture
+node scripts/init-secrets.mjs                                 # once: local passwords in .secrets/
 docker compose up --build -d                                  # backend on http://localhost:8080
 echo VITE_API_URL=http://localhost:8080 > ../frontend/.env.local
 ```
@@ -195,7 +219,7 @@ The local stack includes **Adminer**, a web page for viewing the database. It on
    | System | **PostgreSQL** (not the default MySQL) |
    | Server | `db` |
    | Username | `dcn_admin` |
-   | Password | `local-dev-password` |
+   | Password | the contents of `dcn_architecture/.secrets/db_password` |
    | Database | `users` |
 
 3. In the left menu, click **users** (the table name), then **Select data** to see the rows. Each row is one account: `roles` holds the user's roles, and `password_hash` holds the bcrypt hash, never the password itself.

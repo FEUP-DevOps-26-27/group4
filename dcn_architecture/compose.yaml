@@ -9,31 +9,65 @@
 #   API Gateway + JWT authorizer -> gateway   (local-gateway/server.js)
 #   Users Lambda                 -> users     (users-service/src/server.js, same Express app)
 #   RDS PostgreSQL 16            -> db        (postgres:16)
-#   SSM Parameter Store          -> env vars below + generated key in the users-keys volume
+#   SSM Parameter Store          -> files in .secrets/ (mounted as /run/secrets/*) + generated key in users-keys
 #   Amazon MQ (RabbitMQ 3.13)    -> broker    (local-broker/compose.yaml: the groups' users, exchanges and limits)
 #   (RDS query editor)           -> adminer   (database web UI)
 #
-# These passwords are local-only defaults, not the AWS ones.
+# Secrets: run `node scripts/init-secrets.mjs` once before the first start. It writes random values to
+# .secrets/ (git-ignored); read one with `cat .secrets/<name>`. If .secrets/ is missing, secrets-check stops
+# the start with a message saying so.
 name: dcn-g4
 
 include:
   - local-broker/compose.yaml
 
-x-local-secrets: &secrets
-  DB_PASSWORD: local-dev-password
-  SERVICE_KEY: local-dev-service-key
+# Created by scripts/init-secrets.mjs. Each service lists the ones it needs; they appear as /run/secrets/<name>.
+# (The broker's are in local-broker/compose.yaml.)
+secrets:
+  db_password:
+    file: ./.secrets/db_password
+  service_key:
+    file: ./.secrets/service_key
+  grafana_admin_password:
+    file: ./.secrets/grafana_admin_password
+
+x-needs-secrets: &needs-secrets
+  secrets-check:
+    condition: service_completed_successfully
 
 # Browser origins allowed to use the API (CORS) and the login/register routes. Same role as
 # "frontendOrigins" in cdk.json. Comma-separated.
 x-allowed-origins: &allowed-origins ${ALLOWED_ORIGINS:-http://localhost:5173}
 
 services:
+  # Docker Compose does not fail when a secret's file is missing: the container starts and fails later, with
+  # an unclear error. This stops the start first, and says what to run.
+  secrets-check:
+    image: alpine:3
+    command:
+      - sh
+      - -c
+      - |
+        for f in /run/secrets/*; do
+          [ -f "$$f" ] && [ -s "$$f" ] || { echo "Missing secret $$f: run node dcn_architecture/scripts/init-secrets.mjs"; exit 1; }
+        done
+        echo "All secrets present"
+    secrets:
+      - db_password
+      - service_key
+      - grafana_admin_password
+
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: users
       POSTGRES_USER: dcn_admin
-      POSTGRES_PASSWORD: local-dev-password
+      # Only read when the db-data volume is first created: after changing the password, run `docker compose
+      # down -v` (deletes the local data) or change it in Postgres too.
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    depends_on: *needs-secrets
     ports:
       # psql / DB GUI from your laptop. Not 5432, so it does not clash with a locally installed Postgres.
       - "127.0.0.1:${DB_HOST_PORT:-55432}:5432"
@@ -47,8 +81,12 @@ services:
 
   users:
     build: ./users-service
+    secrets:
+      - db_password
+      - service_key
     environment:
-      <<: *secrets
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      SERVICE_KEY_FILE: /run/secrets/service_key
       PORT: "3000"
       DB_HOST: db
       DB_PORT: "5432"
@@ -84,8 +122,12 @@ services:
   # register/login, so publishing its port is safe.
   users-direct:
     build: ./users-service
+    secrets:
+      - db_password
+      - service_key
     environment:
-      <<: *secrets
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      SERVICE_KEY_FILE: /run/secrets/service_key
       PORT: "3000"
       DB_HOST: db
       DB_PORT: "5432"
@@ -121,6 +163,9 @@ services:
       G3_TICKETING_URL: ${G3_TICKETING_URL:-}
       G3_BILLING_URL: ${G3_BILLING_URL:-}
       G5_URL: ${G5_URL:-}
+      UPSTREAM_TIMEOUT_MS: ${UPSTREAM_TIMEOUT_MS:-3000}
+      CB_FAILURE_THRESHOLD: ${CB_FAILURE_THRESHOLD:-3}
+      CB_COOLDOWN_MS: ${CB_COOLDOWN_MS:-15000}
     ports:
       - "127.0.0.1:8080:8080"
     extra_hosts:
@@ -148,24 +193,34 @@ services:
   prometheus:
     image: prom/prometheus:v3.13.3
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
+    secrets:
+      - service_key # sent to users-direct when scraping its /metrics (see prometheus.yml)
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on: *needs-secrets
 
+  # Login: admin / the contents of .secrets/grafana_admin_password
   grafana:
     image: grafana/grafana:13.3.2
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
+    secrets:
+      - grafana_admin_password
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
-      - prometheus
-      - loki
+      secrets-check:
+        condition: service_completed_successfully
+      prometheus:
+        condition: service_started
+      loki:
+        condition: service_started
 
   # Logs: every service writes one JSON line per request to stdout (with its correlationId). Promtail reads the
   # compose containers' stdout through the Docker API and ships it to Loki; browse it in Grafana -> Explore -> Loki,

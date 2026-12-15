@@ -3,14 +3,12 @@
   "users": [
     {
       "name": "dcn_admin",
-      "password": "local-dev-password",
       "tags": [
         "administrator"
       ]
     },
     {
       "name": "g1-reviews",
-      "password": "local-g1-reviews-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -19,7 +17,6 @@
     },
     {
       "name": "g2-events",
-      "password": "local-g2-events-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -28,7 +25,6 @@
     },
     {
       "name": "g3-ticketing",
-      "password": "local-g3-ticketing-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -37,7 +33,6 @@
     },
     {
       "name": "g3-billing",
-      "password": "local-g3-billing-password",
       "tags": [],
       "limits": {
         "max-connections": 10,
@@ -46,7 +41,6 @@
     },
     {
       "name": "g5-places",
-      "password": "local-g5-places-password",
       "tags": [],
       "limits": {
         "max-connections": 10,

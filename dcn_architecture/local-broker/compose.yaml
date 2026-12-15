@@ -1,10 +1,28 @@
 # Local copy of Group 4's shared RabbitMQ broker: same users, permissions, exchanges and queue limits.
+#   node ../scripts/init-secrets.mjs   once: creates the passwords in ../.secrets/ (git-ignored)
 #   docker compose up -d        start   (AMQP on localhost:5672, web UI on http://localhost:15672)
 #   docker compose down -v      stop and delete all queues and messages (next start is clean)
 # See README.md for the users and how to switch to the real broker.
 name: dcn-local-broker
 
 services:
+  # Builds the broker's definitions file (users, permissions, exchanges, policies) from the secret files, at
+  # every start, so no password is stored in the repository. Fails, and the broker does not start, if one is
+  # missing.
+  broker-init:
+    image: node:22-alpine
+    command: node /app/broker-setup.mjs --export-definitions /out/definitions.json --secrets-dir /run/secrets
+    volumes:
+      - ../scripts/broker-setup.mjs:/app/broker-setup.mjs:ro
+      - broker-defs:/out
+    secrets:
+      - mq_admin_password
+      - mq_g1-reviews
+      - mq_g2-events
+      - mq_g3-ticketing
+      - mq_g3-billing
+      - mq_g5-places
+
   broker:
     image: rabbitmq:3.13-management-alpine # same version as the real broker (Amazon MQ, RabbitMQ 3.13)
     # Run as rabbitmq, not root. Otherwise the healthcheck (or any `docker compose exec`) can run before the
@@ -15,13 +33,32 @@ services:
       - "127.0.0.1:15672:15672" # web UI
     volumes:
       - ./rabbitmq.conf:/etc/rabbitmq/conf.d/90-dcn.conf:ro
-      - ./definitions.json:/etc/rabbitmq/dcn-definitions.json:ro
+      - broker-defs:/etc/rabbitmq/defs:ro
       - broker-data:/var/lib/rabbitmq
+    depends_on:
+      broker-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 5s
       timeout: 10s
       retries: 12
 
+# Created by scripts/init-secrets.mjs. Each one is mounted as /run/secrets/<name>.
+secrets:
+  mq_admin_password:
+    file: ../.secrets/mq_admin_password
+  mq_g1-reviews:
+    file: ../.secrets/mq_g1-reviews
+  mq_g2-events:
+    file: ../.secrets/mq_g2-events
+  mq_g3-ticketing:
+    file: ../.secrets/mq_g3-ticketing
+  mq_g3-billing:
+    file: ../.secrets/mq_g3-billing
+  mq_g5-places:
+    file: ../.secrets/mq_g5-places
+
 volumes:
   broker-data:
+  broker-defs:
