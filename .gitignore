@@ -1,4 +1,4 @@
-# Local configuration and secrets: never committed. See dcn_architecture/.env.example and
-# dcn_architecture/scripts/init-secrets.mjs.
+# Local configuration and secrets: never committed. See dcn_architecture/.env.example.
 .env
+# Where earlier versions kept the secrets.
 .secrets/

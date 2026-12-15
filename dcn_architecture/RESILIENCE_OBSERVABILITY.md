@@ -4,12 +4,12 @@ This guide describes what is **implemented in this repository**, how to start it
 
 ## 1. Start the complete local stack
 
-Prerequisites: Docker Desktop and Node.js 22+.
+Prerequisites: Docker Desktop.
 
 From the repository root:
 
 ```bash
-node dcn_architecture/scripts/init-secrets.mjs   # once: local passwords in dcn_architecture/.secrets/
+cp dcn_architecture/.env.example dcn_architecture/.env   # once: then give a value to each secret in it
 docker compose up --build -d
 docker compose ps
 ```
@@ -100,7 +100,7 @@ Grafana provisions the committed dashboards automatically:
 - **Users Service Metrics** (`observability/grafana/dashboards/users-service.json`): request rate, error rate and p95 latency grouped by service.
 - **DCN Overview** (`observability/grafana/dashboards/dcn-overview.json`): request rate, error rate and p95 latency grouped by scrape job.
 
-Open `http://localhost:3001`, sign in with `admin` and the password in `dcn_architecture/.secrets/grafana_admin_password`, and open **Dashboards**. The dashboards refresh every five seconds.
+Open `http://localhost:3001`, sign in with `admin` and the password in `dcn_architecture/.env` (`GRAFANA_ADMIN_PASSWORD`), and open **Dashboards**. The dashboards refresh every five seconds.
 
 ### Demo: make the panels move
 

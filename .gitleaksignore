@@ -3,7 +3,7 @@
 # Commit cfa8b80: password hashes of the old fixed local-only broker passwords in
 # local-broker/definitions.json. They were development values, published in the broker README at the time.
 # The file has since been removed: local passwords are now generated per machine into the git-ignored
-# dcn_architecture/.secrets/ (scripts/init-secrets.mjs). These lines stay because the commit is in history.
+# dcn_architecture/.env (see .env.example). These lines stay because the commit is in history.
 cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:6
 cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:14
 cfa8b80fc88a9e197007376b59e054c5627db049:dcn_architecture/local-broker/definitions.json:generic-api-key:24

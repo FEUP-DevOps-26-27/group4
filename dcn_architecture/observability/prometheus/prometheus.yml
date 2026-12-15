@@ -19,7 +19,7 @@ scrape_configs:
 
   # Stand-in for the Users Function URL (compose service "users-direct"). Like the real Function URL it answers
   # 404 on /metrics unless the caller sends the service key, so Prometheus sends it, read from the same
-  # secret file the Users service uses (compose.yaml mounts .secrets/service_key there).
+  # secret file the Users service uses (compose.yaml mounts SERVICE_KEY from .env there).
   - job_name: 'users-direct'
     scrape_interval: 5s
     metrics_path: '/metrics'

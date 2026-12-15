@@ -14,9 +14,11 @@ Requires **Docker Desktop** (running). No AWS account, no cost.
 
 ```bash
 cd dcn_architecture
-node scripts/init-secrets.mjs    # once: random local passwords in .secrets/ (git-ignored)
+cp .env.example .env             # once: then give a value to each secret in it
 docker compose up --build -d     # backend on http://localhost:8080, broker on localhost:5672
 ```
+
+With Node.js 22+, `node scripts/init-secrets.mjs` creates `.env` and fills in the secrets with random values.
 
 To use it from the frontend, create `frontend/.env.local` with this line, then (re)start `npm run dev` in `frontend/`:
 
@@ -32,19 +34,19 @@ VITE_API_URL=http://localhost:8080
 
 ### Local credentials
 
-No password is written in the repository. `node scripts/init-secrets.mjs` creates random ones in `.secrets/` (git-ignored), one file per secret, and keeps existing ones when run again. Compose gives each container only the ones it needs, as files in `/run/secrets/` (Compose `secrets:`), so they do not show in `docker inspect`. Read one with `cat .secrets/<name>` (PowerShell: `Get-Content .secrets\<name>`). These are not the AWS secrets, which are SSM SecureString parameters.
+No password is written in the repository. They are environment variables, read from `.env` (git-ignored); [`.env.example`](.env.example) lists them all. Compose gives each container only the ones it needs, as files in `/run/secrets/` (Compose `secrets:`), so they do not show in `docker inspect`. After changing a value, run `docker compose up -d --force-recreate`. The names below are variables in `.env`. These are not the AWS secrets, which are SSM SecureString parameters.
 
 | To open | Where | Login |
 |---|---|---|
-| Adminer (database web UI) | http://localhost:8081 | System **PostgreSQL**, server `db`, username `dcn_admin`, password `.secrets/db_password`, database `users` |
-| Database from a desktop client (DBeaver, pgAdmin, VS Code) | `localhost:55432` | username `dcn_admin`, password `.secrets/db_password`, database `users` |
-| RabbitMQ management UI | http://localhost:15672 | username `dcn_admin`, password `.secrets/mq_admin_password` |
-| Grafana | http://localhost:3001 | username `admin`, password `.secrets/grafana_admin_password` |
-| Internal Users routes (`GET /users?email=`, service-to-service) | http://localhost:8080 | header `X-Service-Key`: `.secrets/service_key` |
-| Users lookup without the gateway (`GET /users/{id}`, `GET /users?email=`), like `UsersFunctionUrl` on AWS | http://localhost:8082 | header `X-Service-Key`: `.secrets/service_key` |
+| Adminer (database web UI) | http://localhost:8081 | System **PostgreSQL**, server `db`, username `dcn_admin`, password `DB_PASSWORD`, database `users` |
+| Database from a desktop client (DBeaver, pgAdmin, VS Code) | `localhost:55432` | username `dcn_admin`, password `DB_PASSWORD`, database `users` |
+| RabbitMQ management UI | http://localhost:15672 | username `dcn_admin`, password `MQ_ADMIN_PASSWORD` |
+| Grafana | http://localhost:3001 | username `admin`, password `GRAFANA_ADMIN_PASSWORD` |
+| Internal Users routes (`GET /users?email=`, service-to-service) | http://localhost:8080 | header `X-Service-Key`: `SERVICE_KEY` |
+| Users lookup without the gateway (`GET /users/{id}`, `GET /users?email=`), like `UsersFunctionUrl` on AWS | http://localhost:8082 | header `X-Service-Key`: `SERVICE_KEY` |
 | The app itself | frontend or http://localhost:8080 | no default account: register one, then make it admin (see below) |
 
-The Postgres password is only applied when the `db-data` volume is created. If you already had a local database from before `.secrets/`, see "Upgrading from a version with fixed passwords" in the [root README](../README.md).
+The Postgres password is only applied when the `db-data` volume is created. If you already had a local database, see [If it does not start](../README.md#if-it-does-not-start).
 
 In Adminer the server is `db` (the container's name on the Docker network), not `localhost`. A desktop client runs outside Docker, so it uses `localhost:55432`. A step-by-step Adminer guide is in the [root README](../README.md#see-the-database-adminer).
 
@@ -76,13 +78,13 @@ Use local for day-to-day development and demos. Deploy to AWS when other groups 
 | Users Lambda | `users` (internal only) | `users-service/src/app.js`, the same Express app, started by `src/server.js` |
 | Users Function URL | `users-direct` (port 8082) | the same app with `ACT_AS_FUNCTION_URL=true`: service-key lookups only, `X-User-*` headers ignored, no register or login |
 | RDS PostgreSQL 16 | `db` (port 55432) | `postgres:16-alpine` |
-| SSM Parameter Store | files in `.secrets/` mounted as `/run/secrets/*`, and a JWT key generated on first start (kept in a Docker volume) | `scripts/init-secrets.mjs`, `users-service/src/lib.js` (`readSecret`) |
-| Amazon MQ (RabbitMQ) | `broker` (ports 5672, UI on 15672) | `local-broker/compose.yaml` (`rabbitmq:3.13-management-alpine`; its definitions are built at each start by `broker-init` from `.secrets/`) |
+| SSM Parameter Store | variables in `.env`, mounted as `/run/secrets/*`, and a JWT key generated on first start (kept in a Docker volume) | `compose.yaml` (`secrets:`), `users-service/src/lib.js` (`readSecret`) |
+| Amazon MQ (RabbitMQ) | `broker` (ports 5672, UI on 15672) | `local-broker/compose.yaml` (`rabbitmq:3.13-management-alpine`; its definitions are built at each start by `broker-init` with the passwords of `.env`) |
 | (no equivalent) | `adminer` (port 8081): web UI to browse and edit the database | `adminer:4` |
 
 The local gateway behaves like the AWS one: the same routes, the same JWT checks (issuer, audience, expiry, RS256 signature via JWKS), and the same header rules: it removes client-sent `X-User-Id`, `X-User-Roles` and `X-Service-Name`, and sets the first two from the token for the Users service only. Other groups' routes get the token in `Authorization` and no `X-User-*` headers. Unknown routes return `404`. Routes of other groups return `503` until you point them at a running service, for example `G2_URL=http://host.docker.internal:4002 docker compose up -d`. **If you change the routes in `lib/dcn-stack.ts`, change them in `local-gateway/server.js` too.**
 
-To use different ports, set `DB_HOST_PORT` / `ADMINER_PORT`. Adminer only shows the **local** database: the AWS one is in a private network with no public access.
+To use different ports, set the `*_PORT` variables in `.env`. Adminer only shows the **local** database: the AWS one is in a private network with no public access.
 
 ---
 
