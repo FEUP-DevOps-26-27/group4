@@ -1,10 +1,11 @@
 // Sets up the shared RabbitMQ broker for the other groups, through its management HTTP API.
 // Safe to run again: every step sets the same final state (users, permissions, exchanges, policies, limits).
 //
-// Usually run through scripts/broker-setup.sh (AWS). The local broker loads local-broker/definitions.json at
-// start, so it needs no setup; to run this script against it anyway (`docker compose up -d`):
-//   BROKER_API=http://localhost:15672 BROKER_ADMIN_PASSWORD=local-dev-password PASSWORD_STORE=local \
-//     node scripts/broker-setup.mjs [--dry-run]
+// Usually run through scripts/broker-setup.sh (AWS). The local broker loads a definitions file built by
+// this script at every start (see below), so it needs no setup; to run this script against it anyway
+// (`docker compose up -d`, then from dcn_architecture/):
+//   BROKER_API=http://localhost:15672 BROKER_ADMIN_PASSWORD="$(cat .secrets/mq_admin_password)" \
+//     PASSWORD_STORE=local node scripts/broker-setup.mjs --secrets-dir .secrets [--dry-run]
 //
 // Environment:
 //   BROKER_API             management URL (AWS: the broker's console URL; local: http://localhost:15672)
@@ -12,21 +13,25 @@
 //   BROKER_ADMIN_PASSWORD  admin password
 //   PASSWORD_STORE         "ssm": each group's password is kept in SSM Parameter Store at
 //                          /dcn/g4/mq-users/<user> (created on first run, then reused; never printed).
-//                          "local": fixed passwords local-<user>-password, for the local broker only.
+//                          "local": read from <secrets-dir>/mq_<user>, for the local broker only.
 //   QUEUE_MAX_LENGTH, QUEUE_MAX_BYTES, QUEUE_TTL_MS, USER_MAX_CONNECTIONS, USER_MAX_CHANNELS
 //                          override the limits below (used by the local tests).
 //
-// Local broker for the other groups (local-broker/): writes the same setup as a RabbitMQ definitions file,
-// with the local passwords only. Needs no broker and no AWS access:
-//   node scripts/broker-setup.mjs --export-definitions local-broker/definitions.json
+// Local broker (local-broker/compose.yaml): its broker-init container writes the same setup as a RabbitMQ
+// definitions file, with the passwords from the secret files (mq_admin_password, mq_<user>) that
+// scripts/init-secrets.mjs creates. Needs no broker and no AWS access:
+//   node scripts/broker-setup.mjs --export-definitions <file> --secrets-dir .secrets
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const env = process.env;
 const DRY = process.argv.includes('--dry-run');
 const exportAt = process.argv.indexOf('--export-definitions');
 const EXPORT = exportAt === -1 ? null : process.argv[exportAt + 1];
+const secretsAt = process.argv.indexOf('--secrets-dir');
+const SECRETS_DIR = secretsAt === -1 ? null : process.argv[secretsAt + 1];
 const API = (env.BROKER_API || '').replace(/\/+$/, '');
 const ADMIN = env.BROKER_ADMIN_USER || 'dcn_admin';
 const STORE = env.PASSWORD_STORE || 'ssm';
@@ -35,6 +40,22 @@ const VHOST = '/';
 if (exportAt !== -1 && !EXPORT) throw new Error('Usage: --export-definitions <file>');
 if (!EXPORT && (!API || !env.BROKER_ADMIN_PASSWORD)) throw new Error('Set BROKER_API and BROKER_ADMIN_PASSWORD');
 if (!['ssm', 'local'].includes(STORE)) throw new Error('PASSWORD_STORE must be ssm or local');
+if ((EXPORT || STORE === 'local') && !SECRETS_DIR) {
+  throw new Error('Local passwords need --secrets-dir <folder with mq_admin_password and mq_<user>>');
+}
+
+// One secret file from --secrets-dir. Trailing whitespace is dropped (a file saved with a final newline).
+function readSecretFile(name) {
+  const file = join(SECRETS_DIR, name);
+  let value;
+  try {
+    value = readFileSync(file, 'utf8').trimEnd();
+  } catch (e) {
+    throw new Error(`Cannot read secret ${file} (${e.code || e.message}): run node scripts/init-secrets.mjs`);
+  }
+  if (!value) throw new Error(`Secret ${file} is empty: run node scripts/init-secrets.mjs`);
+  return value;
+}
 
 // One user per group service. "prefix" names its queues (<prefix>.<purpose>, and <prefix>.<purpose>.dlq);
 // "owns" are the exchanges it publishes to. Every agreed exchange can be read (bound to) by everyone.
@@ -92,18 +113,17 @@ const queuePolicy = (g) => ({
 });
 
 // ---- Local broker: definitions file ----
-const LOCAL_ADMIN_PASSWORD = 'local-dev-password'; // same as compose.yaml
-const localPassword = (user) => `local-${user}-password`;
+const localPassword = (user) => readSecretFile(`mq_${user}`);
 function definitions() {
-  // Plain local passwords (RabbitMQ hashes them when it loads the file). Hashes would look like real secrets
-  // to the secret scanner, and these passwords are published in local-broker/README.md anyway.
+  // Plain passwords: RabbitMQ hashes them when it loads the file. The file is written into a Docker volume
+  // at every start and is never committed.
   const user = (name, password, tags, limits) => ({
     name, password, tags: tags ? [tags] : [], ...(limits ? { limits } : {}),
   });
   return {
     rabbit_version: '3.13.7',
     users: [
-      user(ADMIN, LOCAL_ADMIN_PASSWORD, 'administrator'),
+      user(ADMIN, readSecretFile('mq_admin_password'), 'administrator'),
       ...GROUPS.map((g) => user(g.user, localPassword(g.user), '',
         { 'max-connections': LIMITS.maxConnections, 'max-channels': LIMITS.maxChannels })),
     ],
@@ -121,8 +141,16 @@ function definitions() {
   };
 }
 if (EXPORT) {
-  writeFileSync(EXPORT, JSON.stringify(definitions(), null, 2) + '\n');
-  console.log(`Wrote ${EXPORT}: ${GROUPS.length} group users (local passwords), ${EXCHANGES.length} exchanges, ${GROUPS.length} queue policies.`);
+  let defs;
+  try {
+    defs = definitions();
+  } catch (e) {
+    console.error(e.message);
+    process.exit(1);
+  }
+  // 0o644: the broker reads it as user rabbitmq, while this runs as root in the broker-init container.
+  writeFileSync(EXPORT, JSON.stringify(defs, null, 2) + '\n', { mode: 0o644 });
+  console.log(`Wrote ${EXPORT}: ${GROUPS.length} group users (passwords from ${SECRETS_DIR}), ${EXCHANGES.length} exchanges, ${GROUPS.length} queue policies.`);
   process.exit(0);
 }
 

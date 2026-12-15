@@ -1,10 +1,41 @@
 // Tests for the database helpers in src/lib.js used by the role and audit features.
 // No database needed: the pool and its connections are fakes.
-const { ROLES, normalizeRoles, audit, auditBestEffort, transaction } = require('../src/lib');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ROLES, normalizeRoles, audit, auditBestEffort, transaction, readSecret } = require('../src/lib');
 
 const fakeClient = () => ({ query: jest.fn(async () => ({ rows: [] })), release: jest.fn() });
 
 afterEach(() => jest.restoreAllMocks());
+
+describe('readSecret', () => {
+  const tmp = (name, content) => {
+    const f = path.join(os.tmpdir(), `secret-${process.pid}-${name}`);
+    fs.writeFileSync(f, content);
+    return f;
+  };
+
+  test('reads NAME_FILE and strips a trailing newline', () => {
+    expect(readSecret('DB_PASSWORD', { DB_PASSWORD_FILE: tmp('crlf', 'abc\r\n') })).toBe('abc');
+  });
+
+  test('NAME_FILE wins over NAME', () => {
+    expect(readSecret('X', { X: 'from-env', X_FILE: tmp('wins', 'from-file') })).toBe('from-file');
+  });
+
+  test('falls back to NAME', () => {
+    expect(readSecret('X', { X: 'v' })).toBe('v');
+  });
+
+  test('missing both is undefined', () => {
+    expect(readSecret('X', {})).toBeUndefined();
+  });
+
+  test('NAME_FILE pointing at a missing file throws, naming the file', () => {
+    expect(() => readSecret('X', { X_FILE: '/nope/x' })).toThrow('/nope/x');
+  });
+});
 
 describe('roles', () => {
   test('are client, promoter, venue-manager and admin, in that order', () => {

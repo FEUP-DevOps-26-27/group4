@@ -4,11 +4,12 @@ This guide describes what is **implemented in this repository**, how to start it
 
 ## 1. Start the complete local stack
 
-Prerequisites: Docker Desktop.
+Prerequisites: Docker Desktop and Node.js 22+.
 
 From the repository root:
 
 ```bash
+node dcn_architecture/scripts/init-secrets.mjs   # once: local passwords in dcn_architecture/.secrets/
 docker compose up --build -d
 docker compose ps
 ```
@@ -58,7 +59,7 @@ The resilience demonstrations below run in the **local Docker Compose stack**. T
 
 **Failure protected against:** a consumer queue receiving messages faster than it can process them. Without a queue limit, backlog can grow and consume broker resources; without isolation, congestion in one group's queue can affect unrelated groups.
 
-**Implementation:** the local RabbitMQ policies and topology in `local-broker/definitions.json`, exercised by `scripts/test/broker-backpressure.mjs`. The script temporarily changes the `dcn-g1-reviews` policy to a configurable queue limit with `overflow=reject-publish`, publishes test messages to a G1 queue and a G3 queue, verifies the G1 limit and G3 delivery, and then deletes its temporary queues and restores the original policy.
+**Implementation:** the local RabbitMQ policies and topology from `scripts/broker-setup.mjs` (loaded into the local broker by its `broker-init` container), exercised by `scripts/test/broker-backpressure.mjs`. The script temporarily changes the `dcn-g1-reviews` policy to a configurable queue limit with `overflow=reject-publish`, publishes test messages to a G1 queue and a G3 queue, verifies the G1 limit and G3 delivery, and then deletes its temporary queues and restores the original policy.
 
 **Demo:** run this from the repository root while the local broker is running:
 
@@ -99,7 +100,7 @@ Grafana provisions the committed dashboards automatically:
 - **Users Service Metrics** (`observability/grafana/dashboards/users-service.json`): request rate, error rate and p95 latency grouped by service.
 - **DCN Overview** (`observability/grafana/dashboards/dcn-overview.json`): request rate, error rate and p95 latency grouped by scrape job.
 
-Open `http://localhost:3001`, sign in with `admin` / `admin`, and open **Dashboards**. The dashboards refresh every five seconds.
+Open `http://localhost:3001`, sign in with `admin` and the password in `dcn_architecture/.secrets/grafana_admin_password`, and open **Dashboards**. The dashboards refresh every five seconds.
 
 ### Demo: make the panels move
 
@@ -167,4 +168,4 @@ Configuration:
 | Grafana dashboards | `dcn_architecture/observability/grafana/dashboards/` |
 | Loki and Promtail | `dcn_architecture/observability/loki/`, `dcn_architecture/observability/promtail/` |
 | Local stack | `dcn_architecture/compose.yaml`, `dcn_architecture/local-broker/compose.yaml` |
-| Broker exchange/permissions | `dcn_architecture/local-broker/definitions.json` |
+| Broker exchange/permissions | `dcn_architecture/scripts/broker-setup.mjs` (local: `dcn_architecture/local-broker/compose.yaml`) |

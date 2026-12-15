@@ -1,6 +1,7 @@
 // Live demo of the broker's backpressure (queue limits) and bulkhead (isolation between groups).
 // Uses only Node's built-in fetch against the RabbitMQ Management HTTP API. Reads the production setup
-// (scripts/broker-setup.mjs, local-broker/definitions.json) as reference only and never changes its files.
+// (scripts/broker-setup.mjs, which builds the local broker's definitions) as reference only and never changes
+// its files.
 //
 //   node scripts/test/broker-backpressure.mjs [--limit 5] [--allow-remote]
 //
@@ -12,14 +13,25 @@
 //   4. always (finally): deletes both demo queues and restores policy dcn-g1-reviews
 //
 // Environment: BROKER_API (default http://localhost:15672), BROKER_ADMIN_USER (default dcn_admin),
-// BROKER_ADMIN_PASSWORD (default local-dev-password). Group users carry no "management" tag, so they cannot
-// use the HTTP API: the demo publishes as the admin, to the same exchanges a group would publish to.
+// BROKER_ADMIN_PASSWORD (default: the local secret file dcn_architecture/.secrets/mq_admin_password, created by
+// scripts/init-secrets.mjs). Group users carry no "management" tag, so they cannot use the HTTP API: the demo
+// publishes as the admin, to the same exchanges a group would publish to.
 // Exit code: 0 if every check passes, 1 otherwise.
+import { readFileSync } from 'node:fs';
 
 const env = process.env;
 const API = (env.BROKER_API || 'http://localhost:15672').replace(/\/+$/, '');
 const USER = env.BROKER_ADMIN_USER || 'dcn_admin';
-const PASS = env.BROKER_ADMIN_PASSWORD || 'local-dev-password';
+const ADMIN_SECRET = new URL('../../.secrets/mq_admin_password', import.meta.url);
+let PASS = env.BROKER_ADMIN_PASSWORD;
+if (!PASS) {
+  try {
+    PASS = readFileSync(ADMIN_SECRET, 'utf8').trimEnd();
+  } catch {
+    console.error('Set BROKER_ADMIN_PASSWORD, or run node scripts/init-secrets.mjs and start the local broker first.');
+    process.exit(1);
+  }
+}
 const AUTH = 'Basic ' + Buffer.from(`${USER}:${PASS}`).toString('base64');
 
 const args = process.argv.slice(2);
@@ -44,7 +56,7 @@ const G1_QUEUE = 'g1.demo.backpressure';
 const G3_QUEUE = 'g3.ticketing.demo';
 const ROUTING_KEY = 'demo.test';
 const SENT = LIMIT + 2;
-// Same values as local-broker/definitions.json; used only if the policy does not exist when the demo starts.
+// Same values as the local broker's definitions (scripts/broker-setup.mjs); used only if the policy does not exist when the demo starts.
 const DEFAULT_POLICY = {
   pattern: '^g1\\.', 'apply-to': 'queues', priority: 10,
   definition: { 'max-length': 10000, 'max-length-bytes': 52428800, overflow: 'reject-publish', 'message-ttl': 604800000 },
