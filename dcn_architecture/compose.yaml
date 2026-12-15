@@ -9,27 +9,34 @@
 #   API Gateway + JWT authorizer -> gateway   (local-gateway/server.js)
 #   Users Lambda                 -> users     (users-service/src/server.js, same Express app)
 #   RDS PostgreSQL 16            -> db        (postgres:16)
-#   SSM Parameter Store          -> files in .secrets/ (mounted as /run/secrets/*) + generated key in users-keys
+#   SSM Parameter Store          -> variables in .env (mounted as /run/secrets/*) + generated key in users-keys
 #   Amazon MQ (RabbitMQ 3.13)    -> broker    (local-broker/compose.yaml: the groups' users, exchanges and limits)
 #   (RDS query editor)           -> adminer   (database web UI)
 #
-# Secrets: run `node scripts/init-secrets.mjs` once before the first start. It writes random values to
-# .secrets/ (git-ignored); read one with `cat .secrets/<name>`. If .secrets/ is missing, secrets-check stops
-# the start with a message saying so.
+# Passwords and keys are environment variables, read from .env (git-ignored). Before the first start, copy
+# .env.example to .env and fill them in, or let `node scripts/init-secrets.mjs` do both. If one is missing,
+# every docker compose command stops with a message naming it.
 name: dcn-g4
 
 include:
   - local-broker/compose.yaml
 
-# Created by scripts/init-secrets.mjs. Each service lists the ones it needs; they appear as /run/secrets/<name>.
+# Stops docker compose before it starts anything if a secret is missing or empty. Nothing reads this list.
+x-required:
+  - ${DB_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+  - ${SERVICE_KEY:?set it in dcn_architecture/.env (see .env.example)}
+  - ${GRAFANA_ADMIN_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+
+# Each secret comes from a variable in .env. A service gets only the ones it lists, as /run/secrets/<name> and
+# not as plain environment variables, so `docker inspect` does not show them.
 # (The broker's are in local-broker/compose.yaml, including mq_g4-platform, used below to publish log records.)
 secrets:
   db_password:
-    file: ./.secrets/db_password
+    environment: DB_PASSWORD
   service_key:
-    file: ./.secrets/service_key
+    environment: SERVICE_KEY
   grafana_admin_password:
-    file: ./.secrets/grafana_admin_password
+    environment: GRAFANA_ADMIN_PASSWORD
 
 # Warnings and errors go to the broker's system.logs exchange, where G5 stores the whole system's logs
 # (local-broker/README.md, "Log records"). The services start and work without the broker: records wait in
@@ -40,32 +47,11 @@ x-log-publishing: &log-publishing
   AMQP_PASSWORD_FILE: /run/secrets/mq_g4-platform
   LOG_PUBLISH_MIN_LEVEL: ${LOG_PUBLISH_MIN_LEVEL:-warn}
 
-x-needs-secrets: &needs-secrets
-  secrets-check:
-    condition: service_completed_successfully
-
 # Browser origins allowed to use the API (CORS) and the login/register routes. Same role as
 # "frontendOrigins" in cdk.json. Comma-separated.
 x-allowed-origins: &allowed-origins ${ALLOWED_ORIGINS:-http://localhost:5173}
 
 services:
-  # Docker Compose does not fail when a secret's file is missing: the container starts and fails later, with
-  # an unclear error. This stops the start first, and says what to run.
-  secrets-check:
-    image: alpine:3
-    command:
-      - sh
-      - -c
-      - |
-        for f in /run/secrets/*; do
-          [ -f "$$f" ] && [ -s "$$f" ] || { echo "Missing secret $$f: run node dcn_architecture/scripts/init-secrets.mjs"; exit 1; }
-        done
-        echo "All secrets present"
-    secrets:
-      - db_password
-      - service_key
-      - grafana_admin_password
-
   db:
     image: postgres:16-alpine
     environment:
@@ -76,7 +62,6 @@ services:
       POSTGRES_PASSWORD_FILE: /run/secrets/db_password
     secrets:
       - db_password
-    depends_on: *needs-secrets
     ports:
       # psql / DB GUI from your laptop. Not 5432, so it does not clash with a locally installed Postgres.
       - "127.0.0.1:${DB_HOST_PORT:-55432}:5432"
@@ -212,9 +197,8 @@ services:
       - service_key # sent to users-direct when scraping its /metrics (see prometheus.yml)
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    depends_on: *needs-secrets
 
-  # Login: admin / the contents of .secrets/grafana_admin_password
+  # Login: admin / GRAFANA_ADMIN_PASSWORD in .env
   grafana:
     image: grafana/grafana:13.3.2
     ports:
@@ -229,12 +213,8 @@ services:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
-      secrets-check:
-        condition: service_completed_successfully
-      prometheus:
-        condition: service_started
-      loki:
-        condition: service_started
+      - prometheus
+      - loki
 
   # Logs: every service writes one JSON line per request to stdout (with its correlationId). Promtail reads the
   # compose containers' stdout through the Docker API and ships it to Loki; browse it in Grafana -> Explore -> Loki,

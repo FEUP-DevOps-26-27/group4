@@ -12,25 +12,22 @@
 //   3. shows that g1.* never holds more than <limit> messages while g3.ticketing.* accepts and delivers all
 //   4. always (finally): deletes both demo queues and restores policy dcn-g1-reviews
 //
-// Environment: BROKER_API (default http://localhost:15672), BROKER_ADMIN_USER (default dcn_admin),
-// BROKER_ADMIN_PASSWORD (default: the local secret file dcn_architecture/.secrets/mq_admin_password, created by
-// scripts/init-secrets.mjs). Group users carry no "management" tag, so they cannot use the HTTP API: the demo
+// Environment: BROKER_API (default http://localhost:15672, or BROKER_UI_PORT), BROKER_ADMIN_USER (default
+// dcn_admin), BROKER_ADMIN_PASSWORD (default: MQ_ADMIN_PASSWORD in dcn_architecture/.env). Group users carry no "management" tag, so they cannot use the HTTP API: the demo
 // publishes as the admin, to the same exchanges a group would publish to.
 // Exit code: 0 if every check passes, 1 otherwise.
-import { readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const env = process.env;
-const API = (env.BROKER_API || 'http://localhost:15672').replace(/\/+$/, '');
+const envFile = fileURLToPath(new URL('../../.env', import.meta.url));
+if (existsSync(envFile)) process.loadEnvFile(envFile); // variables already set in the shell win, as in Compose
+const API = (env.BROKER_API || `http://localhost:${env.BROKER_UI_PORT || 15672}`).replace(/\/+$/, '');
 const USER = env.BROKER_ADMIN_USER || 'dcn_admin';
-const ADMIN_SECRET = new URL('../../.secrets/mq_admin_password', import.meta.url);
-let PASS = env.BROKER_ADMIN_PASSWORD;
+const PASS = env.BROKER_ADMIN_PASSWORD || env.MQ_ADMIN_PASSWORD;
 if (!PASS) {
-  try {
-    PASS = readFileSync(ADMIN_SECRET, 'utf8').trimEnd();
-  } catch {
-    console.error('Set BROKER_ADMIN_PASSWORD, or run node scripts/init-secrets.mjs and start the local broker first.');
-    process.exit(1);
-  }
+  console.error('Set BROKER_ADMIN_PASSWORD, or fill in dcn_architecture/.env (see .env.example) and start the local broker first.');
+  process.exit(1);
 }
 const AUTH = 'Basic ' + Buffer.from(`${USER}:${PASS}`).toString('base64');
 
