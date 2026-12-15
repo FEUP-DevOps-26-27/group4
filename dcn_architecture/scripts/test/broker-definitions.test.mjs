@@ -63,8 +63,8 @@ test('--export-definitions without --secrets-dir is refused', () => {
   assert.match(res.stderr, /--secrets-dir/);
 });
 
-// system.logs: every group (G4 included) publishes its warnings and errors there; G5 stores them.
-test('every group user can publish to system.logs, and only G5 (and the admin) can read it', () => {
+// system.logs: every group (G4 included) publishes its warnings and errors there; G4's Users service stores them.
+test('every group user can publish to system.logs, and only G4 (and the admin) can read it', () => {
   const dir = secretsDir();
   const { status, stderr, out } = exportTo(dir);
   assert.equal(status, 0, stderr);
@@ -73,7 +73,7 @@ test('every group user can publish to system.logs, and only G5 (and the admin) c
     if (p.user === 'dcn_admin') continue;
     assert.match('system.logs', new RegExp(p.write), `${p.user} cannot publish to system.logs`);
     const canRead = new RegExp(p.read).test('system.logs');
-    assert.equal(canRead, p.user === 'g5-places', `${p.user} ${canRead ? 'can' : 'cannot'} read system.logs`);
+    assert.equal(canRead, p.user === 'g4-platform', `${p.user} ${canRead ? 'can' : 'cannot'} read system.logs`);
   }
 });
 

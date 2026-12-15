@@ -102,14 +102,14 @@
       "vhost": "/",
       "configure": "^(g4\\..+)$",
       "write": "^(g4\\..+|system\\.logs)$",
-      "read": "^(g4\\..+|reviews|events|ticketing\\.events|billing\\.events|places)$"
+      "read": "^(g4\\..+|reviews|events|ticketing\\.events|billing\\.events|places|system\\.logs)$"
     },
     {
       "user": "g5-places",
       "vhost": "/",
       "configure": "^(g5\\..+|places)$",
       "write": "^(g5\\..+|places|system\\.logs)$",
-      "read": "^(g5\\..+|reviews|events|ticketing\\.events|billing\\.events|places|system\\.logs)$"
+      "read": "^(g5\\..+|reviews|events|ticketing\\.events|billing\\.events|places)$"
     }
   ],
   "exchanges": [
