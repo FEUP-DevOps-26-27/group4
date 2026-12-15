@@ -38,9 +38,9 @@ secrets:
   grafana_admin_password:
     environment: GRAFANA_ADMIN_PASSWORD
 
-# Warnings and errors go to the broker's system.logs exchange, where G5 stores the whole system's logs
-# (local-broker/README.md, "Log records"). The services start and work without the broker: records wait in
-# memory and are sent once it is up.
+# Warnings and errors go to the broker's system.logs exchange (local-broker/README.md, "Log records"). The
+# users container reads every service's records from there into the activity log (CONSUME_SYSTEM_LOGS below).
+# The services start and work without the broker: records wait in memory and are sent once it is up.
 x-log-publishing: &log-publishing
   AMQP_HOST: broker
   AMQP_USER: g4-platform
@@ -100,6 +100,9 @@ services:
       SIGNUP_WINDOW_MINUTES: "60"
       # Only safe because this container has no published port: the gateway is the only way in.
       TRUST_IDENTITY_HEADERS: "true"
+      # Stores the whole system's log records from system.logs (queue g4.users.system-logs) in the activity
+      # log. Only this container: users-direct runs the same code without it.
+      CONSUME_SYSTEM_LOGS: "true"
     volumes:
       - users-keys:/data
     depends_on:
