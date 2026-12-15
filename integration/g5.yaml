@@ -8,7 +8,7 @@ services:
       context: https://github.com/FEUP-DevOps-26-27/feup.devops.places.git#8ce9ce12bed6a6211fdfd53ae3b5a75dc0efc390
     environment:
       DATABASE_URL: postgres://places:places@g5-db:5432/places
-      RABBITMQ_URL: amqp://g5-places:local-g5-places-password@broker:5672
+      RABBITMQ_URL: ${G5_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}
       JWKS_URI: http://gateway:8080/.well-known/jwks.json
       JWT_ISSUER: http://localhost:8080
       JWT_AUDIENCE: dcn-event-platform

@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 const script = fileURLToPath(new URL('../init-secrets.mjs', import.meta.url));
 const run = (dir) => execFileSync(process.execPath, [script, '--dir', dir], { encoding: 'utf8' });
 const freshDir = () => mkdtempSync(join(tmpdir(), 'dcn-secrets-'));
-const readAll = (dir) => Object.fromEntries(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), 'utf8')]));
+// The secrets only: integration.env is derived from them.
+const readAll = (dir) => Object.fromEntries(readdirSync(dir).filter((f) => f !== 'integration.env').sort().map((f) => [f, readFileSync(join(dir, f), 'utf8')]));
 
 const NAMES = [
   'db_password', 'service_key', 'grafana_admin_password', 'mq_admin_password',
@@ -85,4 +86,28 @@ test('files are mode 0o644', { skip: process.platform === 'win32' && 'no POSIX m
   const dir = freshDir();
   run(dir);
   for (const n of NAMES) assert.equal(statSync(join(dir, n)).mode & 0o777, 0o644, n);
+});
+
+const readEnv = (dir) => Object.fromEntries(readFileSync(join(dir, 'integration.env'), 'utf8').split('\n')
+  .filter((l) => l && !l.startsWith('#')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+
+test('integration.env has each group\'s broker URL, with the password from its secret', () => {
+  const dir = freshDir();
+  run(dir);
+  const pw = (user) => readFileSync(join(dir, `mq_${user}`), 'utf8');
+  assert.deepEqual(readEnv(dir), {
+    G1_BROKER_URL: `amqp://g1-reviews:${pw('g1-reviews')}@broker:5672`,
+    G2_BROKER_URL: `amqp://g2-events:${pw('g2-events')}@broker:5672`,
+    G3_TICKETING_BROKER_URL: `amqp://g3-ticketing:${pw('g3-ticketing')}@broker:5672`,
+    G3_BILLING_BROKER_URL: `amqp://g3-billing:${pw('g3-billing')}@broker:5672`,
+    G5_BROKER_URL: `amqp://g5-places:${pw('g5-places')}@broker:5672`,
+  });
+});
+
+test('integration.env follows a password changed by hand, URL-encoded', () => {
+  const dir = freshDir();
+  run(dir);
+  writeFileSync(join(dir, 'mq_g5-places'), 'p@ss/$word#1\r\n');
+  run(dir);
+  assert.equal(readEnv(dir).G5_BROKER_URL, 'amqp://g5-places:p%40ss%2F%24word%231@broker:5672');
 });

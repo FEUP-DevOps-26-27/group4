@@ -90,7 +90,7 @@ jobs:
       # The local passwords used to be written in the repository. Fail if one of them comes back.
       - name: No plaintext local passwords
         run: |
-          if git grep -nE 'local-dev-(password|service-key)|local-g[0-9][a-z-]*-password' -- ':(top)' ':(top,exclude)docs/' ':(top,exclude).gitleaksignore' ':(top,exclude).github/workflows/ci.yml' ':(top,exclude)integration/'; then
+          if git grep -nE 'local-dev-(password|service-key)|local-g[0-9][a-z-]*-password' -- ':(top)' ':(top,exclude)docs/' ':(top,exclude).gitleaksignore' ':(top,exclude).github/workflows/ci.yml'; then
             echo "::error::A local password is written in the repository. Use the files in dcn_architecture/.secrets/ instead."
             exit 1
           fi
