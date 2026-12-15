@@ -167,7 +167,7 @@ services:
       CB_FAILURE_THRESHOLD: ${CB_FAILURE_THRESHOLD:-3}
       CB_COOLDOWN_MS: ${CB_COOLDOWN_MS:-15000}
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     extra_hosts:
       - "host.docker.internal:host-gateway" # so G*_URL can point at your machine on Linux too (Docker Desktop has it)
     depends_on:
@@ -193,7 +193,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.13.3
     ports:
-      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     secrets:
       - service_key # sent to users-direct when scraping its /metrics (see prometheus.yml)
     volumes:
@@ -204,7 +204,7 @@ services:
   grafana:
     image: grafana/grafana:13.3.2
     ports:
-      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
     secrets:
       - grafana_admin_password
     environment:

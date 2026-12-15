@@ -1,0 +1,91 @@
+# Group 3 (Ticketing and Billing), built from their repository at a pinned commit (folder services/).
+# Their own docker-compose.yml brings its own RabbitMQ and fixed host ports, so this block runs only the two
+# services and their databases, on Group 4's broker and tokens. Local passwords only.
+# Simplified from theirs: each service connects to its database as the schema owner (their compose adds a
+# least-privilege app user with an init script that is not reachable from here).
+# To update: change the commit (keep it a full SHA) in both build contexts.
+x-g3-common: &g3-common
+  NODE_ENV: production
+  GATEWAY_URL: http://gateway:8080 # token keys, inside the network
+  JWT_ISSUER: http://localhost:8080
+  JWT_AUDIENCE: dcn-event-platform
+
+services:
+  g3-ticketing:
+    build:
+      context: https://github.com/FEUP-DevOps-26-27/group3.git#f6205efaf3e2b01c81c791f8ab45239e2cdb144b:services
+      dockerfile: apps/ticketing/Dockerfile
+    image: g3-ticketing:integration
+    environment:
+      <<: *g3-common
+      PORT: 8081
+      INTERNAL_PORT: 8091 # for other services (X-Service-Name); never published
+      DATABASE_URL: postgresql://ticketing:ticketing@g3-ticketing-db:5432/ticketing
+      MIGRATION_DATABASE_URL: postgresql://ticketing:ticketing@g3-ticketing-db:5432/ticketing
+      RABBITMQ_URL: amqp://g3-ticketing:local-g3-ticketing-password@broker:5672
+      EVENTS_URL: http://g2-event-api:3003 # Group 2's internal listener
+      PLACES_URL: http://g5-places:3001 # Group 5's internal listener
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/health/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      g3-ticketing-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+
+  g3-billing:
+    build:
+      context: https://github.com/FEUP-DevOps-26-27/group3.git#f6205efaf3e2b01c81c791f8ab45239e2cdb144b:services
+      dockerfile: apps/billing/Dockerfile
+    image: g3-billing:integration
+    environment:
+      <<: *g3-common
+      PORT: 8082
+      DATABASE_URL: postgresql://billing:billing@g3-billing-db:5432/billing
+      MIGRATION_DATABASE_URL: postgresql://billing:billing@g3-billing-db:5432/billing
+      RABBITMQ_URL: amqp://g3-billing:local-g3-billing-password@broker:5672
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/health/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      g3-billing-db:
+        condition: service_healthy
+      broker:
+        condition: service_healthy
+
+  g3-ticketing-db:
+    image: postgres:19.0-alpine
+    environment:
+      POSTGRES_USER: ticketing
+      POSTGRES_PASSWORD: ticketing
+      POSTGRES_DB: ticketing
+    volumes:
+      - g3-ticketing-db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ticketing", "-d", "ticketing"]
+      interval: 5s
+      retries: 10
+
+  g3-billing-db:
+    image: postgres:19.0-alpine
+    environment:
+      POSTGRES_USER: billing
+      POSTGRES_PASSWORD: billing
+      POSTGRES_DB: billing
+    volumes:
+      - g3-billing-db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "billing", "-d", "billing"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  g3-ticketing-db-data:
+  g3-billing-db-data:

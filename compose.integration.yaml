@@ -1,0 +1,28 @@
+# The integrated system: Group 4's platform (Gateway, Users, broker, observability) with the real services of
+# Groups 1, 2, 3 and 5, from one configuration. Run from the repository root:
+#
+#   docker compose -f compose.integration.yaml up -d --build      first start: builds every group's image
+#   docker compose -f compose.integration.yaml ps                 every service of every group
+#   docker compose -f compose.integration.yaml down               stop (add -v to also delete all data)
+#
+# Everything is reached through the Gateway on http://localhost:8080, as on AWS: /users, /reviews and
+# /ratings (G1), /events, /me and /promoters (G2), /reservations, /tickets, /ticketing (G3 Ticketing),
+# /payments, /invoices, /venue-charges (G3 Billing) and /venues (G5).
+#
+# One file per group in integration/. Each group's code is built from its repository at a pinned commit:
+# to take a group's newer version, change the commit in its file. Group 2's file is their own
+# (deploy/compose.g2.yaml), included straight from their repository. The rules that keep the blocks from
+# clashing (prefixed names, one broker and one token issuer, no host ports but the Gateway's) come from
+# Group 2's proposal, docs/integration/cross-group-compose.md in their repository.
+#
+# Needs Docker and about 6 GB of free disk for the images. Local passwords only, no secrets.
+name: dcn-integration
+
+include:
+  - path: dcn_architecture/compose.yaml # us; the Gateway sends each group's routes to its container
+    env_file: integration/g4.env
+  - path: https://github.com/FEUP-DevOps-26-27/group-2.git#d427ee5489a0316ac1116bd215755b05925dc1db:deploy/compose.g2.yaml
+    env_file: integration/g2.env
+  - integration/g1.yaml
+  - integration/g3.yaml
+  - integration/g5.yaml
