@@ -27,7 +27,7 @@ No password is written in the repository: each machine gets its own. Web UI logi
 | G2 | `g2-events` | `MQ_G2_EVENTS_PASSWORD` | `g2.` | `events` |
 | G3 ticketing | `g3-ticketing` | `MQ_G3_TICKETING_PASSWORD` | `g3.ticketing.` | `ticketing.events` |
 | G3 billing | `g3-billing` | `MQ_G3_BILLING_PASSWORD` | `g3.billing.` | `billing.events` |
-| G4 (gateway, Users) | `g4-platform` | `MQ_G4_PLATFORM_PASSWORD` | `g4.` | (log records only) |
+| G4 (gateway, Users) | `g4-platform` | `MQ_G4_PLATFORM_PASSWORD` | `g4.` | (log records only; also the only reader of `system.logs`) |
 | G5 | `g5-places` | `MQ_G5_PLACES_PASSWORD` | `g5.` | `places` |
 
 Local URL: `amqp://<user>:<local password>@localhost:5672`
@@ -35,7 +35,8 @@ Local URL: `amqp://<user>:<local password>@localhost:5672`
 ## Rules (the broker enforces them)
 
 - **Publish** to your own exchange (table above). Everyone may also publish log records to `system.logs`
-  (warnings and errors; format below). Only G5 may read `system.logs`: Places stores the logs of the whole system.
+  (warnings and errors; format below). Only G4 may read `system.logs`: its Users service stores the logs of the
+  whole system.
 - **Consume** by declaring your own queue (`<your prefix>.<name>`) and binding it to any group's exchange.
 - **Don't declare other groups' exchanges**: they already exist. Check them with a passive declare
   (`checkExchange` in amqplib) instead.
@@ -47,11 +48,19 @@ Local URL: `amqp://<user>:<local password>@localhost:5672`
 
 ## Log records (`system.logs`)
 
-G5 (Places) stores the logs of the whole system. Every service publishes its **warnings and errors** (not
-every request) to the topic exchange `system.logs`; only `g5-places` can read it.
+G4's Users service stores the logs of the whole system. Every service publishes its **warnings and errors** (not
+every request) to the topic exchange `system.logs`; only `g4-platform` can read it.
+
+**Who reads it:** the Users service (`users-service/src/log-consumer.js`) reads queue `g4.users.system-logs`,
+bound with `#`, and saves each record in its activity log. Admins see them on the frontend's Activity page, tab
+*System logs*, or with `GET /admin/audit?category=log` (`q=<correlation ID>` finds one request). Records are
+kept 7 days. Delivery is at least once: a record is acknowledged only once it is saved, and the `messageId` makes a
+repeat a no-op. A record it cannot read goes to `g4.users.system-logs.dlq`. This runs in the Users container
+(local and `compose.integration.yaml`). On AWS the Users service is a Lambda, which cannot hold a consumer, so
+nothing reads `system.logs` on the shared Amazon MQ yet: with no queue bound, the broker drops the records.
 
 **Routing key:** `<group>.<service>.<level>`, for example `g4.gateway.error` or `g3.billing.warn`. Levels are
-`warn` and `error`. G5 binds one queue with `#` to receive everything, or narrower keys such as `*.*.error`.
+`warn` and `error`. The Users service binds one queue with `#` to receive everything.
 
 **Message:** JSON (`content-type: application/json`, AMQP `type` `LogRecord`), in the same envelope as the
 other messages between groups:
@@ -76,13 +85,13 @@ other messages between groups:
 }
 ```
 
-`group`, `service` and `level` are always present. `correlationId` is the request's `X-Correlation-Id`, so G5
-can follow one request across services. The other fields are what the service logs, and may differ between
+`group`, `service` and `level` are always present. `correlationId` is the request's `X-Correlation-Id`, so one
+request can be followed across services. The other fields are what the service logs, and may differ between
 services.
 
 **Publishing rules:** a log record must never slow down or break a request. Publish without waiting for an
 answer, keep records in memory while the broker is down (a bounded number, oldest dropped first) and send them
-when it is back. The `system.logs` queue that G5 declares has the same limits as any other queue (10,000
+when it is back. The `system.logs` queue that G4 declares has the same limits as any other queue (10,000
 messages or 50 MB, then new messages are rejected), so do not publish one record per request.
 
 G4's gateway and Users service do this with `users-service/src/log-publisher.js` (copied to

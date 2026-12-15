@@ -159,8 +159,8 @@ function matchRoute(method, path) {
 }
 
 // Structured logs: one JSON object per line on stdout (collected by Promtail and shipped to Loki). Warnings and
-// errors also go to the shared broker (system.logs), where G5 stores the whole system's logs; disabled unless
-// AMQP_HOST is set (see log-publisher.js).
+// errors also go to the shared broker (system.logs), where the Users service stores the whole system's logs;
+// disabled unless AMQP_HOST is set (see log-publisher.js).
 const logPublisher = logPublisherFromEnv(env, 'gateway');
 function logJson(level, fields) {
   const record = { ts: new Date().toISOString(), level, service: 'gateway', ...fields };

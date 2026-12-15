@@ -1,5 +1,5 @@
-// Lambda that sends the Users service's warnings and errors to the shared broker's system.logs exchange, where G5
-// stores the logs of the whole system. AWS only; docker compose uses log-publisher.js directly.
+// Lambda that sends the Users service's warnings and errors to the shared broker's system.logs exchange, which
+// carries the logs of the whole system (see log-consumer.js). AWS only; docker compose uses log-publisher.js directly.
 //
 // Why a second Lambda: the Users Lambda runs in subnets without internet access (no NAT gateway, which is not
 // free), so it cannot reach the broker, and it is frozen as soon as it has answered. CloudWatch Logs calls this

@@ -265,7 +265,7 @@ export class DcnStack extends cdk.Stack {
 
     this.brokerName = broker ? brokerName : undefined;
 
-    // ---- Our warnings and errors, sent to the broker for G5 to store ----
+    // ---- Our warnings and errors, sent to the broker's system.logs (log store: G4's Users service) ----
     if (broker) {
       new LogForwarder(this, 'LogForwarder', {
         source: usersLogs,

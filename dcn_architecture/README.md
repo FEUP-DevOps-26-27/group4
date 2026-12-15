@@ -267,7 +267,7 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 
 ### `lib/log-forwarder.ts`
 
-Sends the Users service's warnings and errors to the broker's `system.logs` exchange, where G5 stores the logs of the whole system. The Users Lambda cannot reach the broker itself: it runs in subnets without internet access, and a NAT gateway is not free. So CloudWatch Logs passes the matching log lines to a second, small Lambda outside the VPC (`users-service/src/log-forwarder.js`), which publishes them as `g4-platform`. Requests do not wait for it. It is only created when `brokerEnabled` is true, and it needs `scripts/broker-setup.sh` to have created that user.
+Sends the Users service's warnings and errors to the broker's `system.logs` exchange, which carries the logs of the whole system (the Users container stores them: see the [broker README](local-broker/README.md#log-records-systemlogs)). The Users Lambda cannot reach the broker itself: it runs in subnets without internet access, and a NAT gateway is not free. So CloudWatch Logs passes the matching log lines to a second, small Lambda outside the VPC (`users-service/src/log-forwarder.js`), which publishes them as `g4-platform`. Requests do not wait for it. It is only created when `brokerEnabled` is true, and it needs `scripts/broker-setup.sh` to have created that user.
 
 If the broker refuses a batch, Lambda retries it twice and then drops it; the lines stay in CloudWatch for a week. The errors of API Gateway itself (for example a 401 before any service is called) are not forwarded: the gateway keeps no access log on AWS.
 
