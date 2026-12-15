@@ -131,7 +131,7 @@ What works against the real backend:
 | Reviews and ratings | G1 | Ready: follows G1's published API ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), and `cdk.json` points `/reviews` and `/ratings` at G1's live service. Writing a review also needs G3 to be live: G1 asks G3 whether the author had a ticket. |
 | Events, promoter profiles, Event studio | G2 | Ready: follows G2's published API ([`event-service.yaml`, `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)). `cdk.json` points `/events`, `/promoters` and `/me` at G2's live service (`https://51-21-190-127.sslip.io`). |
 | Tickets, payments, returns, invoices, venue charges | G3 | Ready: follows G3's ticketing and billing `openapi.json` files. `cdk.json` points `/reservations`, `/tickets` and `/ticketing` at G3's live Ticketing service (`https://ticketing.13-53-98-231.sslip.io`), and `/payments`, `/invoices` and `/venue-charges` at their live Billing service (`https://billing.13-53-98-231.sslip.io`). |
-| Venues | G5 | Follows G5's published API; not deployed yet. |
+| Venues | G5 | Ready: follows G5's published API. `cdk.json` points `/venues` at G5's live service (`https://places.16-170-80-134.sslip.io`). |
 
 ## Roles and access
 
@@ -150,7 +150,7 @@ People who are not signed in are **guests**. Every account has **client**; an ad
 
 ### What promoters do, and what the frontend expects from the other groups
 
-These follow the requirements ("as a promoter…") and the project diagram. Events use **G2's published API** ([`event-service.yaml` and `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)), ticket types and venue charges **G3's** ticketing and billing `openapi.json`, venue requests **G5's** ([`openapi.yaml`](https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml)) and reviews **G1's** ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), each as it is. The demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them.
+These follow the requirements ("as a promoter…") and the project diagram. Events use **G2's published API** ([`event-service.yaml` and `promoter-service.yaml`](https://github.com/FEUP-DevOps-26-27/Group-2/tree/main/openapi)), ticket types and venue charges **G3's** ticketing and billing `openapi.json`, venue requests **G5's** ([`openapi.yaml`](https://github.com/FEUP-DevOps-26-27/feup.devops.places/blob/main/openapi.yaml)) and reviews **G1's** ([`openapi.json`](https://github.com/FEUP-DevOps-26-27/Group-1/blob/main/openapi.json)), each as it is. The demo backend ([`mock.ts`](frontend/src/lib/mock.ts)) implements them.
 
 | Promoter can… | Request | Owner |
 |---|---|---|
