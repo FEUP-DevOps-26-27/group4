@@ -718,6 +718,17 @@ describe('GET /admin/audit', () => {
     expect(res.body.next_before).toBeNull();
     expect(mockQuery.mock.calls[1][1]).toEqual([null, 'admin.roles_changed', ID, '%ada%', 100, 51]);
   });
+
+  test('category log lists the records from system.logs; q also matches a correlation ID', async () => {
+    callerIsAdmin();
+    const details = { messageId: 'm-1', group: 'g4', service: 'gateway', correlationId: 'demo-1', status: 401 };
+    mockQuery.mockResolvedValueOnce({ rows: [entry(3, { action: 'log.warn', details })] });
+    const res = await log('?category=log&q=demo-1');
+    expect(res.status).toBe(200);
+    expect(res.body.items[0]).toMatchObject({ action: 'log.warn', details });
+    expect(mockQuery.mock.calls[1][0]).toMatch(/details->>'correlationId' ILIKE \$4/);
+    expect(mockQuery.mock.calls[1][1]).toEqual(['log', null, null, '%demo-1%', null, 51]);
+  });
 });
 
 describe('GET /admin/stats', () => {

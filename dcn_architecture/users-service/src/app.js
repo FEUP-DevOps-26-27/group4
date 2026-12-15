@@ -14,8 +14,8 @@ const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10); // equalises logi
 
 const app = express();
 app.disable('x-powered-by');
-// Warnings and errors also go to the shared broker (system.logs), where G5 stores the whole system's logs.
-// Disabled unless AMQP_HOST is set (see log-publisher.js).
+// Warnings and errors also go to the shared broker (system.logs). The local Users container reads them back,
+// with every other service's, into the activity log (log-consumer.js). Disabled unless AMQP_HOST is set.
 app.locals.logPublisher = logPublisherFromEnv(process.env, 'users-service');
 
 // Correlation ID + structured request log (one JSON line on stdout per request, collected by Promtail -> Loki).
@@ -421,9 +421,11 @@ app.patch('/admin/users/:id', requireAdmin, wrap(async (req, res) => {
 }));
 
 // ---- Admin: activity log ----
-// GET /admin/audit?category=admin|auth|account&action=&user=<id>&q=&before=<id>&limit=
-// Newest first. Pass the returned next_before to get the following page.
-const AUDIT_CATEGORIES = ['admin', 'auth', 'account', 'system'];
+// GET /admin/audit?category=admin|auth|account|system|log&action=&user=<id>&q=&before=<id>&limit=
+// Newest first. Pass the returned next_before to get the following page. q matches an email, or the
+// correlation ID of a log record.
+// "log": warnings and errors of every service, from the broker's system.logs (log-consumer.js).
+const AUDIT_CATEGORIES = ['admin', 'auth', 'account', 'system', 'log'];
 app.get('/admin/audit', requireAdmin, wrap(async (req, res) => {
   const { category, action, user, q } = req.query;
   if (category !== undefined && !AUDIT_CATEGORIES.includes(category)) {
@@ -444,7 +446,8 @@ app.get('/admin/audit', requireAdmin, wrap(async (req, res) => {
      WHERE ($1::text IS NULL OR action LIKE $1 || '.%')
        AND ($2::text IS NULL OR action = $2)
        AND ($3::uuid IS NULL OR target_id = $3 OR actor_id = $3)
-       AND ($4::text IS NULL OR actor_email ILIKE $4 OR target_email ILIKE $4)
+       AND ($4::text IS NULL OR actor_email ILIKE $4 OR target_email ILIKE $4
+            OR details->>'correlationId' ILIKE $4)
        AND ($5::bigint IS NULL OR id < $5)
      ORDER BY id DESC LIMIT $6`,
     [category ?? null, action ?? null, user ?? null, like, before, limit + 1],

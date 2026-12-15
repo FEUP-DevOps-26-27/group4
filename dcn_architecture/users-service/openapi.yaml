@@ -428,7 +428,9 @@ paths:
       summary: Read the activity log (admin only)
       description: |
         Newest first. To get the next page, pass the returned `next_before` as `before`.
-        Sign-in events are kept 90 days; admin actions are kept.
+        Sign-in events are kept 90 days; admin actions are kept. Category `log` holds the warnings
+        and errors every service publishes to the broker's `system.logs` exchange, read by the Users
+        service (actions `log.warn` and `log.error`); they are kept 7 days.
       security:
         - bearerAuth: []
       parameters:
@@ -437,7 +439,7 @@ paths:
           description: Action prefix
           schema:
             type: string
-            enum: [admin, auth, account, system]
+            enum: [admin, auth, account, system, log]
         - name: action
           in: query
           description: Exact action, e.g. `admin.roles_changed`
@@ -452,7 +454,7 @@ paths:
             format: uuid
         - name: q
           in: query
-          description: Matches the actor's or target's email, as plain text
+          description: Matches the actor's or target's email, or a log record's correlation ID, as plain text
           schema:
             type: string
             maxLength: 200
@@ -745,7 +747,8 @@ components:
           type: string
           description: |
             `auth.register`, `auth.login`, `auth.login_failed`, `account.updated`,
-            `admin.roles_changed`, `admin.account_disabled`, `admin.account_enabled` or `system.*`
+            `admin.roles_changed`, `admin.account_disabled`, `admin.account_enabled`, `system.*`,
+            or `log.warn` / `log.error` (a record from `system.logs`)
           example: admin.roles_changed
         actor_id:
           type: string
@@ -767,7 +770,11 @@ components:
         details:
           type: object
           additionalProperties: true
-          description: 'Depends on the action, e.g. `{"before": ["client"], "after": ["client", "admin"]}` for admin.roles_changed'
+          description: >-
+            Depends on the action, e.g. `{"before": ["client"], "after": ["client", "admin"]}` for
+            admin.roles_changed. For `log.*`: `messageId`, `routingKey`, `group`, `service`,
+            `correlationId`, `method`, `path`, `upstream`, `status`, `durationMs`, `error` and
+            `message`, as the publisher sent them.
     AuditPage:
       type: object
       required: [items, next_before]
