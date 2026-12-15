@@ -28,7 +28,7 @@
     "g2Url": "https://51-21-190-127.sslip.io",
     "g3TicketingUrl": "https://ticketing.13-53-98-231.sslip.io",
     "g3BillingUrl": "https://billing.13-53-98-231.sslip.io",
-    "g5Url": "https://g5.example.com",
+    "g5Url": "https://places.16-170-80-134.sslip.io",
     "frontendOrigins": ["http://localhost:5173", "https://d1ttfjw3d5itsj.cloudfront.net"],
     "brokerEnabled": true,
     "@aws-cdk-containers/ecs-service-extensions:enableDefaultLogDriver": true,

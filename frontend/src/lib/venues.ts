@@ -1,5 +1,5 @@
 /**
- * G5 Places' venue format, from G5's openapi.yaml (FEUP-DevOps-26-27/places). A venue belongs to the
+ * G5 Places' venue format, from G5's openapi.yaml (FEUP-DevOps-26-27/feup.devops.places). A venue belongs to the
  * venue manager who submitted it (venueManagerId). Amounts are EUR strings with two decimals ("800.00"),
  * days are "YYYY-MM-DD".
  */

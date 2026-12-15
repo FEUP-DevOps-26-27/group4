@@ -80,7 +80,7 @@ tags:
   - name: G5 Places
     description: Venues. Forwarded to G5's service (`g5Url` in `cdk.json`).
     externalDocs:
-      url: https://github.com/FEUP-DevOps-26-27/places/blob/main/openapi.yaml
+      url: https://github.com/FEUP-DevOps-26-27/feup.devops.places/blob/main/openapi.yaml
 
 # Forwarded operations, one set per group. Each prefix below uses one set for /<prefix> and the same set
 # plus the {proxy} parameter for /<prefix>/{proxy}. The bodies are the owning group's; only what the gateway
