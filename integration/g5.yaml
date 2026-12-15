@@ -7,8 +7,8 @@ services:
     build:
       context: https://github.com/FEUP-DevOps-26-27/feup.devops.places.git#8ce9ce12bed6a6211fdfd53ae3b5a75dc0efc390
     environment:
-      DATABASE_URL: postgres://places:places@g5-db:5432/places
-      RABBITMQ_URL: ${G5_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}
+      DATABASE_URL: postgres://places:${G5_DB_PASSWORD}@g5-db:5432/places
+      RABBITMQ_URL: amqp://g5-places:${MQ_G5_PLACES_PASSWORD}@broker:5672
       JWKS_URI: http://gateway:8080/.well-known/jwks.json
       JWT_ISSUER: http://localhost:8080
       JWT_AUDIENCE: dcn-event-platform
@@ -34,7 +34,7 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: places
-      POSTGRES_PASSWORD: places
+      POSTGRES_PASSWORD: ${G5_DB_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
       POSTGRES_DB: places
     volumes:
       - g5-db-data:/var/lib/postgresql/data
