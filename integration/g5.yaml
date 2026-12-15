@@ -5,13 +5,14 @@
 services:
   g5-places:
     build:
-      context: https://github.com/FEUP-DevOps-26-27/feup.devops.places.git#8ce9ce12bed6a6211fdfd53ae3b5a75dc0efc390
+      context: https://github.com/FEUP-DevOps-26-27/feup.devops.places.git#a06593a1bbd570d17de3de8191f2b80d5fed72a8
     environment:
       DATABASE_URL: postgres://places:places@g5-db:5432/places
       RABBITMQ_URL: ${G5_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}
       JWKS_URI: http://gateway:8080/.well-known/jwks.json
       JWT_ISSUER: http://localhost:8080
       JWT_AUDIENCE: dcn-event-platform
+      REVIEWS_URL: http://g1-reviews:8000 # Group 1, inside the network; Places adds /api/v1 itself
     depends_on:
       g5-db:
         condition: service_healthy
