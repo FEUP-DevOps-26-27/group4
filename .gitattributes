@@ -1,1 +1,3 @@
 *.sh text eol=lf
+# Copied to .env, which the scripts above read with bash.
+.env.example text eol=lf

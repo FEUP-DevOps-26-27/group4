@@ -65,7 +65,7 @@ jobs:
         run: npm run test:coverage
 
   node-scripts:
-    name: Node scripts - Tests (secrets generator, broker definitions)
+    name: Node scripts - Tests (.env and secrets, broker definitions)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,12 +117,12 @@ jobs:
       - name: No plaintext local passwords
         run: |
           if git grep -nE 'local-dev-(password|service-key)|local-g[0-9][a-z-]*-password' -- ':(top)' ':(top,exclude)docs/' ':(top,exclude).gitleaksignore' ':(top,exclude).github/workflows/ci.yml'; then
-            echo "::error::A local password is written in the repository. Use the files in dcn_architecture/.secrets/ instead."
+            echo "::error::A local password is written in the repository. Use a variable from dcn_architecture/.env instead."
             exit 1
           fi
 
-      # compose.yaml reads its secrets from .secrets/, which is never committed: create throwaway ones.
-      - name: Generate local secrets
+      # compose.yaml reads its secrets from .env, which is never committed: create one with throwaway values.
+      - name: Create .env
         run: node scripts/init-secrets.mjs
 
       - name: Validate docker-compose configuration

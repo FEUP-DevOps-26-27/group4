@@ -1,6 +1,6 @@
 # Group 3 (Ticketing and Billing), built from their repository at a pinned commit (folder services/).
 # Their own docker-compose.yml brings its own RabbitMQ and fixed host ports, so this block runs only the two
-# services and their databases, on Group 4's broker and tokens. Local passwords only.
+# services and their databases, on Group 4's broker and tokens. Passwords come from dcn_architecture/.env.
 # Simplified from theirs: each service connects to its database as the schema owner (their compose adds a
 # least-privilege app user with an init script that is not reachable from here).
 # To update: change the commit (keep it a full SHA) in both build contexts.
@@ -20,9 +20,9 @@ services:
       <<: *g3-common
       PORT: 8081
       INTERNAL_PORT: 8091 # for other services (X-Service-Name); never published
-      DATABASE_URL: postgresql://ticketing:ticketing@g3-ticketing-db:5432/ticketing
-      MIGRATION_DATABASE_URL: postgresql://ticketing:ticketing@g3-ticketing-db:5432/ticketing
-      RABBITMQ_URL: ${G3_TICKETING_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}
+      DATABASE_URL: postgresql://ticketing:${G3_TICKETING_DB_PASSWORD}@g3-ticketing-db:5432/ticketing
+      MIGRATION_DATABASE_URL: postgresql://ticketing:${G3_TICKETING_DB_PASSWORD}@g3-ticketing-db:5432/ticketing
+      RABBITMQ_URL: amqp://g3-ticketing:${MQ_G3_TICKETING_PASSWORD}@broker:5672
       EVENTS_URL: http://g2-event-api:3003 # Group 2's internal listener
       PLACES_URL: http://g5-places:3001 # Group 5's internal listener
     healthcheck:
@@ -45,9 +45,9 @@ services:
     environment:
       <<: *g3-common
       PORT: 8082
-      DATABASE_URL: postgresql://billing:billing@g3-billing-db:5432/billing
-      MIGRATION_DATABASE_URL: postgresql://billing:billing@g3-billing-db:5432/billing
-      RABBITMQ_URL: ${G3_BILLING_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}
+      DATABASE_URL: postgresql://billing:${G3_BILLING_DB_PASSWORD}@g3-billing-db:5432/billing
+      MIGRATION_DATABASE_URL: postgresql://billing:${G3_BILLING_DB_PASSWORD}@g3-billing-db:5432/billing
+      RABBITMQ_URL: amqp://g3-billing:${MQ_G3_BILLING_PASSWORD}@broker:5672
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/health/ready"]
       interval: 10s
@@ -64,7 +64,7 @@ services:
     image: postgres:19.0-alpine
     environment:
       POSTGRES_USER: ticketing
-      POSTGRES_PASSWORD: ticketing
+      POSTGRES_PASSWORD: ${G3_TICKETING_DB_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
       POSTGRES_DB: ticketing
     volumes:
       - g3-ticketing-db-data:/var/lib/postgresql
@@ -77,7 +77,7 @@ services:
     image: postgres:19.0-alpine
     environment:
       POSTGRES_USER: billing
-      POSTGRES_PASSWORD: billing
+      POSTGRES_PASSWORD: ${G3_BILLING_DB_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
       POSTGRES_DB: billing
     volumes:
       - g3-billing-db-data:/var/lib/postgresql

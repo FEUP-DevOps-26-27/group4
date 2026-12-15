@@ -7,30 +7,29 @@ the password change.
 To also get the API Gateway and logins with real tokens, run `docker compose up -d --build` from the
 repository root instead: it starts this broker together with them (see the [main README](../../README.md)).
 
-For the broker alone you need Docker and Node.js 22+, and the whole `dcn_architecture/` folder (the broker's
-setup is built from `../scripts/broker-setup.mjs` and the passwords in `../.secrets/`). From this folder:
+For the broker alone you need Docker and the whole `dcn_architecture/` folder (the broker's setup is built
+from `../scripts/broker-setup.mjs` and the passwords in `../.env`). From this folder:
 
 ```bash
-node ../scripts/init-secrets.mjs   # once: random local passwords in ../.secrets/ (git-ignored)
-docker compose up -d               # AMQP on localhost:5672, web UI on http://localhost:15672
-docker compose down -v             # stop and delete all queues and messages
+cp ../.env.example ../.env                   # once: then give a value to each MQ_..._PASSWORD in it
+docker compose --env-file ../.env up -d      # AMQP on localhost:5672, web UI on http://localhost:15672
+docker compose --env-file ../.env down -v    # stop and delete all queues and messages
 ```
 
-No password is written in the repository: each machine gets its own. Web UI login: `dcn_admin` and the
-contents of `../.secrets/mq_admin_password` (local only).
+No password is written in the repository: each machine gets its own. Web UI login: `dcn_admin` and
+`MQ_ADMIN_PASSWORD` (local only).
 
 ## Your user
 
-| Group | User | Local password (file) | Your queues start with | You publish to |
+| Group | User | Local password (variable in `.env`) | Your queues start with | You publish to |
 |---|---|---|---|---|
-| G1 | `g1-reviews` | `.secrets/mq_g1-reviews` | `g1.` | `reviews` |
-| G2 | `g2-events` | `.secrets/mq_g2-events` | `g2.` | `events` |
-| G3 ticketing | `g3-ticketing` | `.secrets/mq_g3-ticketing` | `g3.ticketing.` | `ticketing.events` |
-| G3 billing | `g3-billing` | `.secrets/mq_g3-billing` | `g3.billing.` | `billing.events` |
-| G4 (gateway, Users) | `g4-platform` | `.secrets/mq_g4-platform` | `g4.` | (log records only) |
-| G5 | `g5-places` | `.secrets/mq_g5-places` | `g5.` | `places` |
+| G1 | `g1-reviews` | `MQ_G1_REVIEWS_PASSWORD` | `g1.` | `reviews` |
+| G2 | `g2-events` | `MQ_G2_EVENTS_PASSWORD` | `g2.` | `events` |
+| G3 ticketing | `g3-ticketing` | `MQ_G3_TICKETING_PASSWORD` | `g3.ticketing.` | `ticketing.events` |
+| G3 billing | `g3-billing` | `MQ_G3_BILLING_PASSWORD` | `g3.billing.` | `billing.events` |
+| G4 (gateway, Users) | `g4-platform` | `MQ_G4_PLATFORM_PASSWORD` | `g4.` | (log records only) |
+| G5 | `g5-places` | `MQ_G5_PLACES_PASSWORD` | `g5.` | `places` |
 
-Read yours with `cat dcn_architecture/.secrets/mq_<user>` (PowerShell: `Get-Content dcn_architecture\.secrets\mq_<user>`).
 Local URL: `amqp://<user>:<local password>@localhost:5672`
 
 ## Rules (the broker enforces them)

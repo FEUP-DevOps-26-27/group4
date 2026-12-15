@@ -9,7 +9,7 @@ services:
     image: postgres:18
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${G1_DB_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
       POSTGRES_DB: reviews
     volumes:
       - g1-postgres-data:/var/lib/postgresql
@@ -23,10 +23,10 @@ services:
   g1-migrate:
     <<: *g1-build
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@g1-postgres:5432/reviews
-      DATABASE_URL_UNPOOLED: postgresql://postgres:postgres@g1-postgres:5432/reviews
+      DATABASE_URL: postgresql://postgres:${G1_DB_PASSWORD}@g1-postgres:5432/reviews
+      DATABASE_URL_UNPOOLED: postgresql://postgres:${G1_DB_PASSWORD}@g1-postgres:5432/reviews
       APP_DB_USER: reviews_api
-      APP_DB_PASSWORD: reviews_api
+      APP_DB_PASSWORD: ${G1_APP_DB_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
     command: ["sh", "-c", "alembic upgrade head && python scripts/db_app_user.py"]
     restart: "no"
     depends_on:
@@ -36,9 +36,9 @@ services:
   g1-reviews:
     <<: *g1-build
     environment:
-      DATABASE_URL: postgresql://reviews_api:reviews_api@g1-postgres:5432/reviews
-      DATABASE_URL_UNPOOLED: postgresql://reviews_api:reviews_api@g1-postgres:5432/reviews
-      BROKER_URL: ${G1_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}/
+      DATABASE_URL: postgresql://reviews_api:${G1_APP_DB_PASSWORD}@g1-postgres:5432/reviews
+      DATABASE_URL_UNPOOLED: postgresql://reviews_api:${G1_APP_DB_PASSWORD}@g1-postgres:5432/reviews
+      BROKER_URL: amqp://g1-reviews:${MQ_G1_REVIEWS_PASSWORD}@broker:5672/
       CONSUMER_ENABLED: "true"
       GATEWAY_URL: http://gateway:8080 # token keys, inside the network
       JWT_ISSUER: http://localhost:8080

@@ -1,5 +1,7 @@
 # Gestão de segredos locais: plano de implementação
 
+> **Superseded on 2026-12-15:** the secrets are now variables in `dcn_architecture/.env`, not files in `.secrets/`. See the root README.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Nenhuma password, chave de serviço ou credencial de admin fica escrita no repositório. Cada máquina gera os seus próprios segredos aleatórios num diretório ignorado pelo git, e os contentores recebem-nos como ficheiros (Docker Compose `secrets:`), não como variáveis de ambiente.

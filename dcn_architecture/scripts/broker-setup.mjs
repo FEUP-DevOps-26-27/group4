@@ -4,23 +4,22 @@
 // Usually run through scripts/broker-setup.sh (AWS). The local broker loads a definitions file built by
 // this script at every start (see below), so it needs no setup; to run this script against it anyway
 // (`docker compose up -d`, then from dcn_architecture/):
-//   BROKER_API=http://localhost:15672 BROKER_ADMIN_PASSWORD="$(cat .secrets/mq_admin_password)" \
-//     PASSWORD_STORE=local node scripts/broker-setup.mjs --secrets-dir .secrets [--dry-run]
+//   BROKER_API=http://localhost:15672 PASSWORD_STORE=local node --env-file=.env scripts/broker-setup.mjs [--dry-run]
 //
 // Environment:
 //   BROKER_API             management URL (AWS: the broker's console URL; local: http://localhost:15672)
 //   BROKER_ADMIN_USER      default dcn_admin
-//   BROKER_ADMIN_PASSWORD  admin password
+//   BROKER_ADMIN_PASSWORD  admin password (default with PASSWORD_STORE=local: MQ_ADMIN_PASSWORD)
 //   PASSWORD_STORE         "ssm": each group's password is kept in SSM Parameter Store at
 //                          /dcn/g4/mq-users/<user> (created on first run, then reused; never printed).
-//                          "local": read from <secrets-dir>/mq_<user>, for the local broker only.
+//                          "local": the MQ_<USER>_PASSWORD variables of .env, for the local broker only.
 //   QUEUE_MAX_LENGTH, QUEUE_MAX_BYTES, QUEUE_TTL_MS, USER_MAX_CONNECTIONS, USER_MAX_CHANNELS
 //                          override the limits below (used by the local tests).
 //
 // Local broker (local-broker/compose.yaml): its broker-init container writes the same setup as a RabbitMQ
-// definitions file, with the passwords from the secret files (mq_admin_password, mq_<user>) that
-// scripts/init-secrets.mjs creates. Needs no broker and no AWS access:
-//   node scripts/broker-setup.mjs --export-definitions <file> --secrets-dir .secrets
+// definitions file. Compose gives it the passwords of .env as secret files (mq_admin_password, mq_<user>).
+// Needs no broker and no AWS access:
+//   node scripts/broker-setup.mjs --export-definitions <file> --secrets-dir /run/secrets
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -38,11 +37,10 @@ const STORE = env.PASSWORD_STORE || 'ssm';
 const REGION = env.AWS_REGION || 'eu-north-1';
 const VHOST = '/';
 if (exportAt !== -1 && !EXPORT) throw new Error('Usage: --export-definitions <file>');
-if (!EXPORT && (!API || !env.BROKER_ADMIN_PASSWORD)) throw new Error('Set BROKER_API and BROKER_ADMIN_PASSWORD');
+if (EXPORT && !SECRETS_DIR) throw new Error('--export-definitions needs --secrets-dir <folder with mq_admin_password and mq_<user>>');
 if (!['ssm', 'local'].includes(STORE)) throw new Error('PASSWORD_STORE must be ssm or local');
-if ((EXPORT || STORE === 'local') && !SECRETS_DIR) {
-  throw new Error('Local passwords need --secrets-dir <folder with mq_admin_password and mq_<user>>');
-}
+const ADMIN_PASSWORD = env.BROKER_ADMIN_PASSWORD || (STORE === 'local' && env.MQ_ADMIN_PASSWORD);
+if (!EXPORT && (!API || !ADMIN_PASSWORD)) throw new Error('Set BROKER_API and BROKER_ADMIN_PASSWORD');
 
 // One secret file from --secrets-dir. Trailing whitespace is dropped (a file saved with a final newline).
 function readSecretFile(name) {
@@ -51,9 +49,9 @@ function readSecretFile(name) {
   try {
     value = readFileSync(file, 'utf8').trimEnd();
   } catch (e) {
-    throw new Error(`Cannot read secret ${file} (${e.code || e.message}): run node scripts/init-secrets.mjs`);
+    throw new Error(`Cannot read secret ${file} (${e.code || e.message})`);
   }
-  if (!value) throw new Error(`Secret ${file} is empty: run node scripts/init-secrets.mjs`);
+  if (!value) throw new Error(`Secret ${file} is empty`);
   return value;
 }
 
@@ -117,7 +115,6 @@ const queuePolicy = (g) => ({
 });
 
 // ---- Local broker: definitions file ----
-const localPassword = (user) => readSecretFile(`mq_${user}`);
 function definitions() {
   // Plain passwords: RabbitMQ hashes them when it loads the file. The file is written into a Docker volume
   // at every start and is never committed.
@@ -128,7 +125,7 @@ function definitions() {
     rabbit_version: '3.13.7',
     users: [
       user(ADMIN, readSecretFile('mq_admin_password'), 'administrator'),
-      ...GROUPS.map((g) => user(g.user, localPassword(g.user), '',
+      ...GROUPS.map((g) => user(g.user, readSecretFile(`mq_${g.user}`), '',
         { 'max-connections': LIMITS.maxConnections, 'max-channels': LIMITS.maxChannels })),
     ],
     vhosts: [{ name: VHOST }],
@@ -158,7 +155,7 @@ if (EXPORT) {
   process.exit(0);
 }
 
-const auth = 'Basic ' + Buffer.from(`${ADMIN}:${env.BROKER_ADMIN_PASSWORD}`).toString('base64');
+const auth = 'Basic ' + Buffer.from(`${ADMIN}:${ADMIN_PASSWORD}`).toString('base64');
 const v = encodeURIComponent(VHOST);
 // The Amazon MQ console closes idle keep-alive connections, and fetch can then fail with UND_ERR_SOCKET on
 // the next request. Every call here is a GET or an idempotent PUT, so a network error is retried.
@@ -190,7 +187,11 @@ const aws = (args) => execFileSync('aws', [...args, '--region', REGION], {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, MSYS_NO_PATHCONV: '1' },
 }).trim();
 function passwordFor(user) {
-  if (STORE === 'local') return { password: localPassword(user), created: false };
+  if (STORE === 'local') {
+    const name = `MQ_${user.toUpperCase().replaceAll('-', '_')}_PASSWORD`; // as in .env.example
+    if (!env[name]) throw new Error(`Set ${name} (node --env-file=.env ...)`);
+    return { password: env[name], created: false };
+  }
   try {
     return { password: aws(['ssm', 'get-parameter', '--name', ssmName(user), '--with-decryption', '--query', 'Parameter.Value', '--output', 'text']), created: false };
   } catch (e) {

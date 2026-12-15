@@ -1,14 +1,14 @@
 # Local copy of Group 4's shared RabbitMQ broker: same users, permissions, exchanges and queue limits.
-#   node ../scripts/init-secrets.mjs   once: creates the passwords in ../.secrets/ (git-ignored)
-#   docker compose up -d        start   (AMQP on localhost:5672, web UI on http://localhost:15672)
-#   docker compose down -v      stop and delete all queues and messages (next start is clean)
+#   docker compose --env-file ../.env up -d     start   (AMQP on localhost:5672, web UI on http://localhost:15672)
+#   docker compose --env-file ../.env down -v   stop and delete all queues and messages (next start is clean)
+# The passwords are variables in ../.env (see ../.env.example). ../compose.yaml includes this file, so the
+# broker also starts with the rest of the platform, without --env-file.
 # See README.md for the users and how to switch to the real broker.
 name: dcn-local-broker
 
 services:
-  # Builds the broker's definitions file (users, permissions, exchanges, policies) from the secret files, at
-  # every start, so no password is stored in the repository. Fails, and the broker does not start, if one is
-  # missing.
+  # Builds the broker's definitions file (users, permissions, exchanges, policies) with the passwords from
+  # .env, at every start, so no password is stored in the repository.
   broker-init:
     image: node:22-alpine
     command: node /app/broker-setup.mjs --export-definitions /out/definitions.json --secrets-dir /run/secrets
@@ -45,22 +45,32 @@ services:
       timeout: 10s
       retries: 12
 
-# Created by scripts/init-secrets.mjs. Each one is mounted as /run/secrets/<name>.
+# Stops docker compose before it starts anything if a password is missing or empty. Nothing reads this list.
+x-required:
+  - ${MQ_ADMIN_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+  - ${MQ_G1_REVIEWS_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+  - ${MQ_G2_EVENTS_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+  - ${MQ_G3_TICKETING_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+  - ${MQ_G3_BILLING_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+  - ${MQ_G4_PLATFORM_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+  - ${MQ_G5_PLACES_PASSWORD:?set it in dcn_architecture/.env (see .env.example)}
+
+# Each one is mounted as /run/secrets/<name>, only in the containers that list it.
 secrets:
   mq_admin_password:
-    file: ../.secrets/mq_admin_password
+    environment: MQ_ADMIN_PASSWORD
   mq_g1-reviews:
-    file: ../.secrets/mq_g1-reviews
+    environment: MQ_G1_REVIEWS_PASSWORD
   mq_g2-events:
-    file: ../.secrets/mq_g2-events
+    environment: MQ_G2_EVENTS_PASSWORD
   mq_g3-ticketing:
-    file: ../.secrets/mq_g3-ticketing
+    environment: MQ_G3_TICKETING_PASSWORD
   mq_g3-billing:
-    file: ../.secrets/mq_g3-billing
+    environment: MQ_G3_BILLING_PASSWORD
   mq_g4-platform:
-    file: ../.secrets/mq_g4-platform
+    environment: MQ_G4_PLATFORM_PASSWORD
   mq_g5-places:
-    file: ../.secrets/mq_g5-places
+    environment: MQ_G5_PLACES_PASSWORD
 
 volumes:
   broker-data:

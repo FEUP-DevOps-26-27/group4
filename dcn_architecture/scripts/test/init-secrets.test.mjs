@@ -1,113 +1,114 @@
 // Tests for scripts/init-secrets.mjs. Run: node --test dcn_architecture/scripts/test/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../init-secrets.mjs', import.meta.url));
-const run = (dir) => execFileSync(process.execPath, [script, '--dir', dir], { encoding: 'utf8' });
-const freshDir = () => mkdtempSync(join(tmpdir(), 'dcn-secrets-'));
-// The secrets only: integration.env is derived from them.
-const readAll = (dir) => Object.fromEntries(readdirSync(dir).filter((f) => f !== 'integration.env').sort().map((f) => [f, readFileSync(join(dir, f), 'utf8')]));
-
 const NAMES = [
-  'db_password', 'service_key', 'grafana_admin_password', 'mq_admin_password',
-  'mq_g1-reviews', 'mq_g2-events', 'mq_g3-ticketing', 'mq_g3-billing', 'mq_g4-platform', 'mq_g5-places',
+  'DB_PASSWORD', 'SERVICE_KEY', 'GRAFANA_ADMIN_PASSWORD', 'MQ_ADMIN_PASSWORD', 'MQ_G1_REVIEWS_PASSWORD',
+  'MQ_G2_EVENTS_PASSWORD', 'MQ_G3_TICKETING_PASSWORD', 'MQ_G3_BILLING_PASSWORD', 'MQ_G4_PLATFORM_PASSWORD',
+  'MQ_G5_PLACES_PASSWORD', 'G1_DB_PASSWORD', 'G1_APP_DB_PASSWORD', 'G3_TICKETING_DB_PASSWORD',
+  'G3_BILLING_DB_PASSWORD', 'G5_DB_PASSWORD',
 ];
+const RANDOM = /^[A-Za-z0-9_-]{32}$/;
 
-test('creates all 10 files, 32 url-safe chars each, no trailing newline', () => {
-  const dir = freshDir();
-  run(dir);
-  const all = readAll(dir);
-  assert.deepEqual(Object.keys(all), [...NAMES].sort());
-  for (const [name, value] of Object.entries(all)) assert.match(value, /^[A-Za-z0-9_-]{32}$/, name);
-  assert.equal(new Set(Object.values(all)).size, NAMES.length, 'every secret is different');
+const freshFile = () => join(mkdtempSync(join(tmpdir(), 'dcn-env-')), '.env');
+const spawn = (file) => spawnSync(process.execPath, [script, '--file', file], { encoding: 'utf8' });
+function run(file) {
+  const res = spawn(file);
+  assert.equal(res.status, 0, res.stderr);
+  return res.stdout;
+}
+const read = (file) => Object.fromEntries(readFileSync(file, 'utf8').split('\n')
+  .filter((l) => /^[A-Z0-9_]+=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+
+test('creates .env from .env.example, with a different random value for every secret', () => {
+  const file = freshFile();
+  run(file);
+  const values = read(file);
+  for (const n of NAMES) assert.match(values[n], RANDOM, n);
+  assert.equal(new Set(NAMES.map((n) => values[n])).size, NAMES.length);
+  assert.match(readFileSync(file, 'utf8'), /^# GATEWAY_PORT=8080$/m); // the rest of the example is there too
 });
 
-test('second run keeps every value', () => {
-  const dir = freshDir();
-  run(dir);
-  const before = readAll(dir);
-  const out = run(dir);
-  assert.deepEqual(readAll(dir), before);
-  assert.match(out, /kept db_password/);
+test('running it again changes nothing', () => {
+  const file = freshFile();
+  run(file);
+  const before = readFileSync(file, 'utf8');
+  const out = run(file);
+  assert.equal(readFileSync(file, 'utf8'), before);
+  assert.match(out, /kept DB_PASSWORD/);
 });
 
-test('refills an empty file but keeps the others', () => {
-  const dir = freshDir();
-  run(dir);
-  const before = readAll(dir);
-  writeFileSync(join(dir, 'service_key'), '');
-  const out = run(dir);
-  const after = readAll(dir);
-  assert.match(after.service_key, /^[A-Za-z0-9_-]{32}$/);
-  assert.match(out, /created service_key/);
-  for (const n of NAMES.filter((n) => n !== 'service_key')) assert.equal(after[n], before[n], n);
+test('fills only what is empty or missing, and keeps every other line', () => {
+  const file = freshFile();
+  writeFileSync(file, '# mine\nGATEWAY_PORT=9999\nDB_PASSWORD=chosen-by-me\nSERVICE_KEY=\nMQ_ADMIN_PASSWORD=""\n');
+  run(file);
+  const text = readFileSync(file, 'utf8');
+  const values = read(file);
+  assert.ok(text.startsWith('# mine\nGATEWAY_PORT=9999\nDB_PASSWORD=chosen-by-me\nSERVICE_KEY='));
+  assert.match(values.SERVICE_KEY, RANDOM);
+  assert.match(values.MQ_ADMIN_PASSWORD, RANDOM);
+  assert.match(values.G5_DB_PASSWORD, RANDOM);
+  assert.equal(text.match(/^SERVICE_KEY=/gm).length, 1);
 });
 
-test('replaces an empty folder that Docker created in place of a missing secret', () => {
-  const dir = freshDir();
-  mkdirSync(join(dir, 'db_password')); // what `docker compose up` leaves behind when the file is missing
-  const out = run(dir);
-  assert.match(readFileSync(join(dir, 'db_password'), 'utf8'), /^[A-Za-z0-9_-]{32}$/);
-  assert.match(out, /created db_password/);
+test('takes over the values of the old .secrets/ folder, so an existing database still opens', () => {
+  const file = freshFile();
+  const old = join(file, '..', '.secrets');
+  mkdirSync(old);
+  writeFileSync(join(old, 'db_password'), 'old-db-password\r\n');
+  writeFileSync(join(old, 'mq_g3-ticketing'), 'old-g3-password');
+  mkdirSync(join(old, 'service_key')); // Docker used to leave an empty folder in place of a missing file
+  const out = run(file);
+  const values = read(file);
+  assert.equal(values.DB_PASSWORD, 'old-db-password');
+  assert.equal(values.MQ_G3_TICKETING_PASSWORD, 'old-g3-password');
+  assert.match(values.SERVICE_KEY, RANDOM);
+  assert.match(out, /copied DB_PASSWORD from \.secrets\/db_password/);
 });
 
-test('refuses a non-empty folder in place of a secret, naming it', () => {
-  const dir = freshDir();
-  mkdirSync(join(dir, 'db_password'));
-  writeFileSync(join(dir, 'db_password', 'keep-me'), 'x');
-  const res = spawnSync(process.execPath, [script, '--dir', dir], { encoding: 'utf8' });
+test('a value in .env wins over the old .secrets/ folder', () => {
+  const file = freshFile();
+  mkdirSync(join(file, '..', '.secrets'));
+  writeFileSync(join(file, '..', '.secrets', 'db_password'), 'old');
+  writeFileSync(file, 'DB_PASSWORD=new\n');
+  run(file);
+  assert.equal(read(file).DB_PASSWORD, 'new');
+});
+
+test('refuses an old value that would not survive in .env or in a URL, without printing it', () => {
+  const file = freshFile();
+  const old = join(file, '..', '.secrets');
+  mkdirSync(old);
+  writeFileSync(join(old, 'mq_g5-places'), 'p@ss/$word');
+  const res = spawn(file);
   assert.notEqual(res.status, 0);
-  assert.match(res.stderr, /db_password/);
-  assert.equal(readFileSync(join(dir, 'db_password', 'keep-me'), 'utf8'), 'x');
+  assert.match(res.stderr, /MQ_G5_PLACES_PASSWORD/);
+  assert.ok(!(res.stdout + res.stderr).includes('p@ss'));
 });
 
-test('strips a line break saved by an editor (CRLF) from a kept value', () => {
-  // Postgres and Grafana read the file with shell $(...), which drops "\n" but keeps "\r".
-  const dir = freshDir();
-  run(dir);
-  writeFileSync(join(dir, 'db_password'), 'my-own-password\r\n');
-  const out = run(dir);
-  assert.equal(readFileSync(join(dir, 'db_password'), 'utf8'), 'my-own-password');
-  assert.match(out, /normalized db_password/);
+test('writes LF line endings, so the AWS scripts can source the file', () => {
+  const file = freshFile();
+  writeFileSync(file, 'GATEWAY_PORT=9999\r\nDB_PASSWORD=mine\r\n');
+  run(file);
+  assert.ok(!readFileSync(file, 'utf8').includes('\r'));
+  assert.equal(read(file).DB_PASSWORD, 'mine');
 });
 
 test('never prints a secret value', () => {
-  const dir = freshDir();
-  const out = run(dir);
-  for (const value of Object.values(readAll(dir))) assert.ok(!out.includes(value));
+  const file = freshFile();
+  const out = run(file);
+  const values = read(file);
+  for (const n of NAMES) assert.ok(!out.includes(values[n]), n);
 });
 
-test('files are mode 0o644', { skip: process.platform === 'win32' && 'no POSIX modes on Windows' }, () => {
-  const dir = freshDir();
-  run(dir);
-  for (const n of NAMES) assert.equal(statSync(join(dir, n)).mode & 0o777, 0o644, n);
-});
-
-const readEnv = (dir) => Object.fromEntries(readFileSync(join(dir, 'integration.env'), 'utf8').split('\n')
-  .filter((l) => l && !l.startsWith('#')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
-
-test('integration.env has each group\'s broker URL, with the password from its secret', () => {
-  const dir = freshDir();
-  run(dir);
-  const pw = (user) => readFileSync(join(dir, `mq_${user}`), 'utf8');
-  assert.deepEqual(readEnv(dir), {
-    G1_BROKER_URL: `amqp://g1-reviews:${pw('g1-reviews')}@broker:5672`,
-    G2_BROKER_URL: `amqp://g2-events:${pw('g2-events')}@broker:5672`,
-    G3_TICKETING_BROKER_URL: `amqp://g3-ticketing:${pw('g3-ticketing')}@broker:5672`,
-    G3_BILLING_BROKER_URL: `amqp://g3-billing:${pw('g3-billing')}@broker:5672`,
-    G5_BROKER_URL: `amqp://g5-places:${pw('g5-places')}@broker:5672`,
-  });
-});
-
-test('integration.env follows a password changed by hand, URL-encoded', () => {
-  const dir = freshDir();
-  run(dir);
-  writeFileSync(join(dir, 'mq_g5-places'), 'p@ss/$word#1\r\n');
-  run(dir);
-  assert.equal(readEnv(dir).G5_BROKER_URL, 'amqp://g5-places:p%40ss%2F%24word%231@broker:5672');
+test('only the owner can read the file', { skip: process.platform === 'win32' && 'no POSIX modes on Windows' }, () => {
+  const file = freshFile();
+  run(file);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
 });

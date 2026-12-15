@@ -2,31 +2,30 @@
 
 ## Other groups: run our platform on your machine
 
-You need Docker and Node.js 22+. Two commands start a local copy of everything Group 4 runs for you: the API Gateway, the Users service that signs logins, and the RabbitMQ broker with your group's user.
+You need Docker. One file with passwords and one command start a local copy of everything Group 4 runs for you: the API Gateway, the Users service that signs logins, and the RabbitMQ broker with your group's user.
 
 ```bash
 git clone https://github.com/FEUP-DevOps-26-27/group4.git
 cd group4
-node dcn_architecture/scripts/init-secrets.mjs   # once: creates this machine's passwords
-docker compose up -d --build
+cp dcn_architecture/.env.example dcn_architecture/.env   # once: then give a value to each secret in it
+docker compose up -d
 ```
+
+With Node.js 22+ you do not need to write the values: `node dcn_architecture/scripts/init-secrets.mjs` creates `.env` and fills in every secret with a random one. After pulling a new version, start with `docker compose up -d --build`.
 
 The first start takes about a minute. `docker compose down` stops it, and `docker compose down -v` also deletes all accounts, queues and messages.
 
-**Passwords and keys.** None is written in this repository. `init-secrets.mjs` creates random ones, one file each, in `dcn_architecture/.secrets/` (git-ignored, and different on every machine). Running it again keeps the existing ones. To read one:
+**Passwords and keys.** None is written in this repository. They are environment variables, read from `dcn_architecture/.env` (git-ignored, and different on every machine). [`.env.example`](dcn_architecture/.env.example) lists every variable. If one is missing, `docker compose` stops before starting anything and names it. Use only letters, digits, `-` and `_`, because some of them go inside an address.
 
-```bash
-cat dcn_architecture/.secrets/mq_g3-ticketing                 # bash, macOS, Linux
-Get-Content dcn_architecture\.secrets\mq_g3-ticketing         # PowerShell
-```
+**Changing a value** does not reach containers that already exist: run `docker compose up -d --force-recreate` afterwards. `DB_PASSWORD` is different: PostgreSQL only reads it when the database is created, so change it there too (see "Keeping an existing database" below).
 
 | What | Address | Login |
 |---|---|---|
 | API Gateway: same routes and token checks as on AWS | http://localhost:8080 | Create an account with `POST /users/register` `{ "name", "email", "password" }`, then sign in with `POST /users/login` |
 | Token keys (JWKS) | http://localhost:8080/.well-known/jwks.json | Tokens here have issuer `http://localhost:8080` |
-| RabbitMQ (AMQP) | `amqp://<user>:<password>@localhost:5672` | Your user, e.g. `g3-ticketing`, and its password in `.secrets/mq_<user>`: see the [broker README](dcn_architecture/local-broker/README.md) |
-| RabbitMQ web UI | http://localhost:15672 | `dcn_admin` / `.secrets/mq_admin_password` |
-| Users lookup, for your server only: `GET /users/{userId}` and `GET /users?email=` | http://localhost:8082 | Header `X-Service-Key: <.secrets/service_key>` |
+| RabbitMQ (AMQP) | `amqp://<user>:<password>@localhost:5672` | Your user, e.g. `g3-ticketing`, and its password in `.env`, e.g. `MQ_G3_TICKETING_PASSWORD`: see the [broker README](dcn_architecture/local-broker/README.md) |
+| RabbitMQ web UI | http://localhost:15672 | `dcn_admin` / `MQ_ADMIN_PASSWORD` in `.env` |
+| Users lookup, for your server only: `GET /users/{userId}` and `GET /users?email=` | http://localhost:8082 | Header `X-Service-Key: <SERVICE_KEY in .env>` |
 
 Give your service these values through its own environment variables (for example from your `.env`), not written in your code.
 
@@ -55,12 +54,12 @@ The [integration guide](https://claude.ai/artifact/FoFrFPqUuTD89LmQePPo6h) expla
 |---|---|---|
 | Token issuer (`iss`) and JWKS | `http://localhost:8080` | the Gateway address |
 | Broker URL | `amqp://<user>:<password>@localhost:5672` | `amqps://<user>:<password>@<address>:5671` (TLS) |
-| Broker password | `dcn_architecture/.secrets/mq_<user>` on your machine | sent to your group privately (kept in AWS SSM Parameter Store) |
-| Users lookup address and `X-Service-Key` | `http://localhost:8082`, `dcn_architecture/.secrets/service_key` | the Users service address, and a key sent privately |
+| Broker password | `MQ_<USER>_PASSWORD` in `dcn_architecture/.env` | sent to your group privately (kept in AWS SSM Parameter Store) |
+| Users lookup address and `X-Service-Key` | `http://localhost:8082`, `SERVICE_KEY` in `dcn_architecture/.env` | the Users service address, and a key sent privately |
 
 Also different on AWS: every route shares a limit of 20 requests a second (bursts of 40), each network can create only 5 accounts an hour, Group 4 grants the roles (send us the emails), and your service must have a public HTTPS address.
 
-If a port is already in use on your machine, stop whatever uses it, or move ours with the variable next to it:
+If a port is already in use on your machine, stop whatever uses it, or move ours with the variable next to it, in `.env`:
 
 | Port | What | Variable |
 |---|---|---|
@@ -72,16 +71,16 @@ If a port is already in use on your machine, stop whatever uses it, or move ours
 | 9090 | Prometheus | `PROMETHEUS_PORT` |
 | 3001 | Grafana | `GRAFANA_PORT` |
 
-For example `GRAFANA_PORT=3005 docker compose up -d`. Tokens keep the issuer `http://localhost:8080` whatever `GATEWAY_PORT` is.
+For example `GRAFANA_PORT=3005`. Tokens keep the issuer `http://localhost:8080` whatever `GATEWAY_PORT` is.
 
 ## All groups together
 
 `compose.integration.yaml` starts our platform with the real services of Groups 1, 2, 3 and 5, each built
 from its own repository at a pinned commit. Everything is then reachable through the Gateway on
-http://localhost:8080, with no mocks:
+http://localhost:8080, with no mocks. It uses the same `.env`, including the secrets of the other groups'
+databases:
 
 ```bash
-node dcn_architecture/scripts/init-secrets.mjs    # again after pulling: also writes the groups' broker URLs
 docker compose -f compose.integration.yaml build  # build first: Group 2's worker reuses an image built here
 docker compose -f compose.integration.yaml up -d
 docker compose -f compose.integration.yaml ps
@@ -91,11 +90,24 @@ The first start builds every group's image and takes several minutes. Each group
 [`integration/`](integration/): to take a group's newer version, change the commit in its file. Group 2's
 is their own `deploy/compose.g2.yaml`. Stop with `docker compose -f compose.integration.yaml down` (add `-v`
 to delete all data).
-If a port is already in use on your machine, stop whatever uses it. The ports are 8080, 8081, 8082, 5672, 15672, 55432, 9090 (Prometheus) and 3001 (Grafana). The database, Adminer and Users lookup ports can be moved: see `DB_HOST_PORT`, `ADMINER_PORT` and `USERS_DIRECT_PORT` in [`dcn_architecture/.env.example`](dcn_architecture/.env.example). On Windows, `docker compose up` can fail with "bind: An attempt was made to access a socket in a way forbidden by its access permissions" even though nothing uses the port: Windows has reserved it (see `netsh interface ipv4 show excludedportrange protocol=tcp`). Pick another port.
 
-**If `docker compose up` says a secret is missing** (service `secrets-check` or `broker-init` fails), run `node dcn_architecture/scripts/init-secrets.mjs` and start again.
+## If it does not start
 
-**Upgrading from a version with fixed passwords** (before the `.secrets/` folder): your database still has the old password, and the Users service logs `password authentication failed`. Either delete the local data with `docker compose down -v`, or keep it and set the new password:
+**A port is in use:** see the table of ports above. On Windows, `docker compose up` can fail with "bind: An attempt was made to access a socket in a way forbidden by its access permissions" even though nothing uses the port: Windows has reserved it (see `netsh interface ipv4 show excludedportrange protocol=tcp`). Pick another port.
+
+**"required variable ... is missing a value":** give that variable a value in `dcn_architecture/.env`, or run `node dcn_architecture/scripts/init-secrets.mjs` to fill in the missing ones.
+
+**Upgrading from a version with the `.secrets/` folder:** stop the old containers first, or the start fails with `device or resource busy`. Your data and passwords are kept: the script copies them from `.secrets/` to `.env`. After that you can delete `.secrets/`.
+
+```bash
+node dcn_architecture/scripts/init-secrets.mjs
+docker compose down --remove-orphans
+docker compose up -d --build
+```
+
+If you use `compose.integration.yaml`, stop it with `down -v`: the other groups' databases have new passwords.
+
+**Keeping an existing database:** if the Users service logs `password authentication failed`, the database was created with another password. Either delete the local data with `docker compose down -v`, or keep it and set the password of `.env` in it:
 
 ```bash
 echo "ALTER USER dcn_admin PASSWORD :'pw';" | docker compose exec -T db sh -c 'psql -U dcn_admin -d users -v pw=$(cat /run/secrets/db_password)'
@@ -103,8 +115,6 @@ docker compose restart users users-direct
 ```
 
 Both lines work as they are in bash and in PowerShell. The password is read inside the container, so it never appears on your command line.
-
-Keep each secret file to a single line. `init-secrets.mjs` removes a trailing line break if an editor adds one.
 
 ---
 
@@ -231,7 +241,7 @@ Requires Docker Desktop.
 
 ```bash
 cd dcn_architecture
-node scripts/init-secrets.mjs                                 # once: local passwords in .secrets/
+cp .env.example .env                                          # once: then give a value to each secret in it
 docker compose up --build -d                                  # backend on http://localhost:8080
 echo VITE_API_URL=http://localhost:8080 > ../frontend/.env.local
 ```
@@ -250,7 +260,7 @@ The local stack includes **Adminer**, a web page for viewing the database. It on
    | System | **PostgreSQL** (not the default MySQL) |
    | Server | `db` |
    | Username | `dcn_admin` |
-   | Password | the contents of `dcn_architecture/.secrets/db_password` |
+   | Password | `DB_PASSWORD` in `dcn_architecture/.env` |
    | Database | `users` |
 
 3. In the left menu, click **users** (the table name), then **Select data** to see the rows. Each row is one account: `roles` holds the user's roles, and `password_hash` holds the bcrypt hash, never the password itself.
