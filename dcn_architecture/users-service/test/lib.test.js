@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { ROLES, normalizeRoles, audit, auditBestEffort, transaction, readSecret } = require('../src/lib');
+const { ROLES, normalizeRoles, audit, auditBestEffort, storeLogRecord, transaction, readSecret } = require('../src/lib');
 
 const fakeClient = () => ({ query: jest.fn(async () => ({ rows: [] })), release: jest.fn() });
 
@@ -96,6 +96,32 @@ describe('auditBestEffort', () => {
     const pool = fakeClient();
     await auditBestEffort(pool, { action: 'auth.login' });
     expect(pool.query).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('storeLogRecord', () => {
+  const record = { at: '2026-12-15T10:00:00.000Z', level: 'warn', details: { messageId: 'm-1', service: 'gateway' } };
+
+  test('saves the record as log.<level>, dated when it happened, and skips a message id already saved', async () => {
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const pool = fakeClient();
+    await storeLogRecord(pool, record);
+    expect(pool.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = pool.query.mock.calls[0];
+    expect(sql).toMatch(/ON CONFLICT \(\(details->>'messageId'\)\) WHERE action LIKE 'log\.%' DO NOTHING/);
+    expect(params).toEqual(['2026-12-15T10:00:00.000Z', 'log.warn', JSON.stringify(record.details)]);
+  });
+
+  test('throws when the database cannot be written, so the record stays on the queue', async () => {
+    const pool = { query: jest.fn().mockRejectedValue(new Error('db down')) };
+    await expect(storeLogRecord(pool, record)).rejects.toThrow('db down');
+  });
+
+  test('now and then deletes log records older than 7 days', async () => {
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    const pool = fakeClient();
+    await storeLogRecord(pool, record);
+    expect(pool.query.mock.calls[1][0]).toMatch(/DELETE FROM audit_log WHERE action LIKE 'log\.%'.*7 days/);
   });
 });
 
