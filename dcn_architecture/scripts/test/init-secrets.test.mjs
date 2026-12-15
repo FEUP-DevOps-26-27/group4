@@ -15,10 +15,10 @@ const readAll = (dir) => Object.fromEntries(readdirSync(dir).filter((f) => f !==
 
 const NAMES = [
   'db_password', 'service_key', 'grafana_admin_password', 'mq_admin_password',
-  'mq_g1-reviews', 'mq_g2-events', 'mq_g3-ticketing', 'mq_g3-billing', 'mq_g5-places',
+  'mq_g1-reviews', 'mq_g2-events', 'mq_g3-ticketing', 'mq_g3-billing', 'mq_g4-platform', 'mq_g5-places',
 ];
 
-test('creates all 9 files, 32 url-safe chars each, no trailing newline', () => {
+test('creates all 10 files, 32 url-safe chars each, no trailing newline', () => {
   const dir = freshDir();
   run(dir);
   const all = readAll(dir);

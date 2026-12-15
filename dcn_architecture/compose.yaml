@@ -22,7 +22,7 @@ include:
   - local-broker/compose.yaml
 
 # Created by scripts/init-secrets.mjs. Each service lists the ones it needs; they appear as /run/secrets/<name>.
-# (The broker's are in local-broker/compose.yaml.)
+# (The broker's are in local-broker/compose.yaml, including mq_g4-platform, used below to publish log records.)
 secrets:
   db_password:
     file: ./.secrets/db_password
@@ -30,6 +30,15 @@ secrets:
     file: ./.secrets/service_key
   grafana_admin_password:
     file: ./.secrets/grafana_admin_password
+
+# Warnings and errors go to the broker's system.logs exchange, where G5 stores the whole system's logs
+# (local-broker/README.md, "Log records"). The services start and work without the broker: records wait in
+# memory and are sent once it is up.
+x-log-publishing: &log-publishing
+  AMQP_HOST: broker
+  AMQP_USER: g4-platform
+  AMQP_PASSWORD_FILE: /run/secrets/mq_g4-platform
+  LOG_PUBLISH_MIN_LEVEL: ${LOG_PUBLISH_MIN_LEVEL:-warn}
 
 x-needs-secrets: &needs-secrets
   secrets-check:
@@ -84,7 +93,9 @@ services:
     secrets:
       - db_password
       - service_key
+      - mq_g4-platform
     environment:
+      <<: *log-publishing
       DB_PASSWORD_FILE: /run/secrets/db_password
       SERVICE_KEY_FILE: /run/secrets/service_key
       PORT: "3000"
@@ -150,7 +161,10 @@ services:
 
   gateway:
     build: ./local-gateway
+    secrets:
+      - mq_g4-platform
     environment:
+      <<: *log-publishing
       PORT: "8080"
       USERS_URL: http://users:3000
       JWT_ISSUER: http://localhost:8080
