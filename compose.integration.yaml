@@ -1,6 +1,7 @@
 # The integrated system: Group 4's platform (Gateway, Users, broker, observability) with the real services of
 # Groups 1, 2, 3 and 5, from one configuration. Run from the repository root:
 #
+#   node dcn_architecture/scripts/init-secrets.mjs                once: this machine's passwords
 #   docker compose -f compose.integration.yaml up -d --build      first start: builds every group's image
 #   docker compose -f compose.integration.yaml ps                 every service of every group
 #   docker compose -f compose.integration.yaml down               stop (add -v to also delete all data)
@@ -15,14 +16,21 @@
 # clashing (prefixed names, one broker and one token issuer, no host ports but the Gateway's) come from
 # Group 2's proposal, docs/integration/cross-group-compose.md in their repository.
 #
-# Needs Docker and about 6 GB of free disk for the images. Local passwords only, no secrets.
+# Needs Docker, Node.js 22+ and about 6 GB of free disk for the images. Each group's broker URL, with its
+# password, comes from dcn_architecture/.secrets/integration.env (git-ignored), written by init-secrets.mjs. The
+# groups' own databases keep their fixed local logins: they are not published outside the compose network.
 name: dcn-integration
 
 include:
   - path: dcn_architecture/compose.yaml # us; the Gateway sends each group's routes to its container
     env_file: integration/g4.env
   - path: https://github.com/FEUP-DevOps-26-27/group-2.git#d427ee5489a0316ac1116bd215755b05925dc1db:deploy/compose.g2.yaml
-    env_file: integration/g2.env
-  - integration/g1.yaml
-  - integration/g3.yaml
-  - integration/g5.yaml
+    env_file:
+      - integration/g2.env
+      - dcn_architecture/.secrets/integration.env
+  - path: integration/g1.yaml
+    env_file: dcn_architecture/.secrets/integration.env
+  - path: integration/g3.yaml
+    env_file: dcn_architecture/.secrets/integration.env
+  - path: integration/g5.yaml
+    env_file: dcn_architecture/.secrets/integration.env

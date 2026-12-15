@@ -22,7 +22,7 @@ services:
       INTERNAL_PORT: 8091 # for other services (X-Service-Name); never published
       DATABASE_URL: postgresql://ticketing:ticketing@g3-ticketing-db:5432/ticketing
       MIGRATION_DATABASE_URL: postgresql://ticketing:ticketing@g3-ticketing-db:5432/ticketing
-      RABBITMQ_URL: amqp://g3-ticketing:local-g3-ticketing-password@broker:5672
+      RABBITMQ_URL: ${G3_TICKETING_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}
       EVENTS_URL: http://g2-event-api:3003 # Group 2's internal listener
       PLACES_URL: http://g5-places:3001 # Group 5's internal listener
     healthcheck:
@@ -47,7 +47,7 @@ services:
       PORT: 8082
       DATABASE_URL: postgresql://billing:billing@g3-billing-db:5432/billing
       MIGRATION_DATABASE_URL: postgresql://billing:billing@g3-billing-db:5432/billing
-      RABBITMQ_URL: amqp://g3-billing:local-g3-billing-password@broker:5672
+      RABBITMQ_URL: ${G3_BILLING_BROKER_URL:?run node dcn_architecture/scripts/init-secrets.mjs}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/health/ready"]
       interval: 10s
