@@ -1,0 +1,67 @@
+// Live demo of the AWS log forwarder (users-service/src/log-forwarder.js) against the local broker, without AWS.
+// Gives it log lines as CloudWatch Logs would, and reads system.logs as G5 to show what arrives.
+//
+//   docker compose up -d broker                   (from dcn_architecture/, after scripts/init-secrets.mjs)
+//   (cd users-service && npm ci)                  once
+//   node scripts/test/log-forwarder-demo.mjs
+//
+// Only the password source is replaced: .secrets/mq_g4-platform instead of SSM. BROKER_PORT: default 5672.
+// The queue it creates is temporary. Exit code: 0 if G5 receives exactly the warning and the error.
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { gzipSync } from 'node:zlib';
+
+const require = createRequire(new URL('../../users-service/package.json', import.meta.url));
+const amqp = require('amqplib');
+const { createHandler } = require('./src/log-forwarder.js');
+
+const secret = (user) => readFileSync(new URL(`../../.secrets/mq_${user}`, import.meta.url), 'utf8').trim();
+const host = `127.0.0.1:${process.env.BROKER_PORT || 5672}`;
+const run = `demo-${Date.now()}`; // correlation ID of this run: other services may be publishing too
+
+const record = (level, status) => ({
+  ts: new Date().toISOString(), level, service: 'users-service', correlationId: run, method: 'POST', path: '/users/login', status,
+});
+const lambdaLine = (r) => `${r.ts}\tb7aa64af-0795-4646-86b6-8d6b70e59be4\tINFO\t${JSON.stringify(r)}\n`;
+const lines = [
+  ['info record   ', lambdaLine(record('info', 200))],
+  ['warning record', lambdaLine(record('warn', 401))],
+  ['error record  ', lambdaLine(record('error', 500))],
+  ['stack trace   ', 'x\ty\tERROR\tError: connection error\n    at query (index.js:1)\n'],
+];
+
+async function main() {
+  const g5 = await amqp.connect(`amqp://g5-places:${encodeURIComponent(secret('g5-places'))}@${host}`);
+  const channel = await g5.createChannel();
+  const { queue } = await channel.assertQueue(`g5.${run}`, { exclusive: true });
+  await channel.bindQueue(queue, 'system.logs', '#');
+  const received = [];
+  await channel.consume(queue, (m) => {
+    const body = JSON.parse(m.content);
+    if (body.payload.correlationId === run) received.push({ key: m.fields.routingKey, body });
+  }, { noAck: true });
+
+  console.log('Log lines given to the forwarder:');
+  for (const [name, line] of lines) console.log(`  ${name} ${line.split('\n')[0].slice(0, 110)}`);
+
+  const forward = createHandler({
+    connect: (url) => amqp.connect(url), getPassword: async () => secret('g4-platform'),
+    endpoint: `amqp://${host}`, user: 'g4-platform',
+  });
+  const data = { messageType: 'DATA_MESSAGE', logEvents: lines.map(([, message], i) => ({ id: `${run}-${i}`, message })) };
+  await forward({ awslogs: { data: gzipSync(JSON.stringify(data)).toString('base64') } });
+  await new Promise((r) => setTimeout(r, 500));
+
+  console.log('\nReceived by G5 from system.logs:');
+  for (const { key, body } of received) console.log(`  ${key}\n${JSON.stringify(body, null, 2).replace(/^/gm, '    ')}`);
+  await g5.close();
+
+  const ok = received.map((r) => r.key).join() === 'g4.users-service.warn,g4.users-service.error';
+  console.log(`\nRESULT: ${ok ? 'OK (the warning and the error arrived, the other two lines did not)' : 'FAILED'}`);
+  process.exitCode = ok ? 0 : 1;
+}
+
+main().catch((e) => {
+  console.error(`${e.message || e.code}\nIs the local broker running (docker compose up -d broker)?`);
+  process.exitCode = 1;
+});

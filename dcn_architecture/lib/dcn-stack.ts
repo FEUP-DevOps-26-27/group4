@@ -12,6 +12,7 @@ import * as cw from 'aws-cdk-lib/aws-cloudwatch';
 import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
+import { LogForwarder } from './log-forwarder';
 
 export interface DcnStackProps extends cdk.StackProps {
   alertEmail: string;
@@ -103,6 +104,10 @@ export class DcnStack extends cdk.Stack {
     defaultStage.defaultRouteSettings = { throttlingRateLimit: 20, throttlingBurstLimit: 40 }; // cost guard
 
     // ---- Users microservice (Express wrapped with serverless-http) ----
+    const usersLogs = new logs.LogGroup(this, 'UsersLogs', {
+      retention: logs.RetentionDays.ONE_WEEK,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
     this.usersFn = new lambda.Function(this, 'UsersFn', {
       runtime: lambda.Runtime.NODEJS_22_X,
       architecture: lambda.Architecture.ARM_64,
@@ -113,10 +118,7 @@ export class DcnStack extends cdk.Stack {
       vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       securityGroups: [fnSg],
-      logGroup: new logs.LogGroup(this, 'UsersLogs', {
-        retention: logs.RetentionDays.ONE_WEEK,
-        removalPolicy: cdk.RemovalPolicy.DESTROY,
-      }),
+      logGroup: usersLogs,
       environment: {
         DB_HOST: db.instanceEndpoint.hostname,
         DB_PORT: '5432',
@@ -262,6 +264,15 @@ export class DcnStack extends cdk.Stack {
     });
 
     this.brokerName = broker ? brokerName : undefined;
+
+    // ---- Our warnings and errors, sent to the broker for G5 to store ----
+    if (broker) {
+      new LogForwarder(this, 'LogForwarder', {
+        source: usersLogs,
+        brokerEndpoint: cdk.Fn.select(0, broker.attrAmqpEndpoints),
+        code: lambda.Code.fromAsset('users-service/dist-log-forwarder'),
+      });
+    }
 
     // ---- Alarms (CloudWatch) ----
     const alertTopic = new sns.Topic(this, 'AlertTopic');

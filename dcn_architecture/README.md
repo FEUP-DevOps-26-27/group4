@@ -223,6 +223,7 @@ What remains possible: a server that is not a browser can still call login and u
 dcn-g4-infra/
 ├── bin/app.ts              # Entry point: creates the two stacks, sets region
 ├── lib/dcn-stack.ts        # Main infrastructure
+├── lib/log-forwarder.ts    # Sends the Users service's warnings and errors to the broker (system.logs)
 ├── lib/budget-stack.ts     # Kill switch (budgets: scripts/budgets.sh)
 ├── users-service/          # Users service (Express): Lambda handler + local server + Dockerfile
 ├── local-gateway/          # Local stand-in for API Gateway (used by compose.yaml only)
@@ -261,6 +262,12 @@ You can also override per run: `npx cdk deploy -c budgetEmail=me@mail.com`.
 | Broker | `mq.m7g.medium`, RabbitMQ `3.13`, `SINGLE_INSTANCE` (off unless `brokerEnabled` is true) |
 | Alarm thresholds | `UsersErrors` ≥ 1 error / 5 min, `Api5xx` ≥ 5 / 5 min |
 | Log retention | 1 week |
+
+### `lib/log-forwarder.ts`
+
+Sends the Users service's warnings and errors to the broker's `system.logs` exchange, where G5 stores the logs of the whole system. The Users Lambda cannot reach the broker itself: it runs in subnets without internet access, and a NAT gateway is not free. So CloudWatch Logs passes the matching log lines to a second, small Lambda outside the VPC (`users-service/src/log-forwarder.js`), which publishes them as `g4-platform`. Requests do not wait for it. It is only created when `brokerEnabled` is true, and it needs `scripts/broker-setup.sh` to have created that user.
+
+If the broker refuses a batch, Lambda retries it twice and then drops it; the lines stay in CloudWatch for a week. The errors of API Gateway itself (for example a 401 before any service is called) are not forwarded: the gateway keeps no access log on AWS.
 
 ### `lib/budget-stack.ts`
 

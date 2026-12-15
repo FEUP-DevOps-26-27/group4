@@ -13,6 +13,26 @@ const fs = require('fs');
 const EXCHANGE = 'system.logs';
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
 
+// One log record as the message that goes to system.logs: its routing key and its LogRecord envelope.
+function toMessage({ ts, ...fields }, { group, service, messageId = crypto.randomUUID() }) {
+  const body = {
+    messageId,
+    type: 'LogRecord',
+    occurredAt: ts || new Date().toISOString(),
+    schemaVersion: 1,
+    payload: { ...fields, group, service },
+  };
+  return { key: `${group}.${service}.${fields.level}`, body };
+}
+
+const publishOptions = (body) => ({
+  contentType: 'application/json',
+  type: 'LogRecord',
+  messageId: body.messageId,
+  timestamp: Math.floor(Date.parse(body.occurredAt) / 1000),
+  persistent: true,
+});
+
 function createLogPublisher({
   connect = (url) => require('amqplib').connect(url),
   url,
@@ -44,13 +64,7 @@ function createLogPublisher({
   const send = (msg) => {
     if (!channel) return false;
     try {
-      channel.publish(EXCHANGE, msg.key, Buffer.from(JSON.stringify(msg.body)), {
-        contentType: 'application/json',
-        type: 'LogRecord',
-        messageId: msg.body.messageId,
-        timestamp: Math.floor(Date.parse(msg.body.occurredAt) / 1000),
-        persistent: true,
-      });
+      channel.publish(EXCHANGE, msg.key, Buffer.from(JSON.stringify(msg.body)), publishOptions(msg.body));
       counts.published += 1;
       return true;
     } catch {
@@ -110,15 +124,7 @@ function createLogPublisher({
       try {
         const level = record && LEVELS[record.level] !== undefined ? record.level : null;
         if (!level || LEVELS[level] < min) return;
-        const { ts, ...fields } = record;
-        const body = {
-          messageId: crypto.randomUUID(),
-          type: 'LogRecord',
-          occurredAt: ts || new Date().toISOString(),
-          schemaVersion: 1,
-          payload: { ...fields, group, service, level },
-        };
-        const msg = { key: `${group}.${service}.${level}`, body };
+        const msg = toMessage(record, { group, service });
         if (buffer.length || !send(msg)) keep(msg); // keep the order: never overtake buffered records
       } catch {
         // Logging must never break the request that is being logged.
@@ -161,4 +167,4 @@ function logPublisherFromEnv(env, service, overrides = {}) {
   });
 }
 
-module.exports = { createLogPublisher, logPublisherFromEnv, LEVELS };
+module.exports = { createLogPublisher, logPublisherFromEnv, toMessage, publishOptions, EXCHANGE, LEVELS };
