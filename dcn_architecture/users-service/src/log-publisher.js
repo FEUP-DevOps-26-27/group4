@@ -1,5 +1,6 @@
-// Sends this service's warnings and errors to the shared broker's system.logs exchange, where G5 (Places)
-// stores the logs of the whole system. Format and routing keys: local-broker/README.md ("Log records").
+// Sends this service's warnings and errors to the shared broker's system.logs exchange, where G4's Users
+// service stores the logs of the whole system (users-service/src/log-consumer.js). Format and routing keys:
+// local-broker/README.md ("Log records").
 //
 // Logging must never slow down or break a request, so publish() is synchronous and never throws. While the
 // broker is unreachable, records wait in a bounded in-memory buffer (the oldest are dropped when it is full)
@@ -149,22 +150,32 @@ const disabled = {
   async close() {},
 };
 
-// AMQP_HOST, AMQP_PORT, AMQP_TLS ("true": amqps, default port 5671), AMQP_USER, AMQP_PASSWORD or
-// AMQP_PASSWORD_FILE, LOG_PUBLISH_MIN_LEVEL (warn). Without AMQP_HOST nothing is published (AWS, tests).
-function logPublisherFromEnv(env, service, overrides = {}) {
-  if (!env.AMQP_HOST) return disabled;
+// The broker address from AMQP_HOST, AMQP_PORT, AMQP_TLS ("true": amqps, default port 5671), AMQP_USER and
+// AMQP_PASSWORD or AMQP_PASSWORD_FILE. Null without AMQP_HOST.
+function amqpUrlFromEnv(env) {
+  if (!env.AMQP_HOST) return null;
   const tls = env.AMQP_TLS === 'true';
   const password = env.AMQP_PASSWORD_FILE
     ? fs.readFileSync(env.AMQP_PASSWORD_FILE, 'utf8').trimEnd()
     : env.AMQP_PASSWORD || '';
   const port = env.AMQP_PORT || (tls ? '5671' : '5672');
   const auth = `${encodeURIComponent(env.AMQP_USER || '')}:${encodeURIComponent(password)}`;
+  return `${tls ? 'amqps' : 'amqp'}://${auth}@${env.AMQP_HOST}:${port}`;
+}
+
+// The AMQP_* variables above, and LOG_PUBLISH_MIN_LEVEL (warn). Without AMQP_HOST nothing is published
+// (AWS, tests).
+function logPublisherFromEnv(env, service, overrides = {}) {
+  const url = amqpUrlFromEnv(env);
+  if (!url) return disabled;
   return createLogPublisher({
-    url: `${tls ? 'amqps' : 'amqp'}://${auth}@${env.AMQP_HOST}:${port}`,
+    url,
     service,
     minLevel: env.LOG_PUBLISH_MIN_LEVEL || 'warn',
     ...overrides,
   });
 }
 
-module.exports = { createLogPublisher, logPublisherFromEnv, toMessage, publishOptions, EXCHANGE, LEVELS };
+module.exports = {
+  createLogPublisher, logPublisherFromEnv, amqpUrlFromEnv, toMessage, publishOptions, EXCHANGE, LEVELS,
+};
