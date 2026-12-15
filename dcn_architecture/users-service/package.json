@@ -4,7 +4,9 @@
   "private": true,
   "main": "src/index.js",
   "scripts": {
-    "build": "esbuild src/index.js --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@aws-sdk/* --external:pg-native",
+    "build": "npm run build:service && npm run build:log-forwarder",
+    "build:service": "esbuild src/index.js --bundle --platform=node --target=node22 --outfile=dist/index.js --external:@aws-sdk/* --external:pg-native",
+    "build:log-forwarder": "esbuild src/log-forwarder.js --bundle --platform=node --target=node22 --outfile=dist-log-forwarder/index.js --external:@aws-sdk/*",
     "test": "jest",
     "test:coverage": "jest --coverage",
     "lint:api": "redocly lint"
