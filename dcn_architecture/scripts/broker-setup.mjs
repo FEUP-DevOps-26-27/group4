@@ -57,7 +57,8 @@ function readSecretFile(name) {
 
 // One user per group service. "prefix" names its queues (<prefix>.<purpose>, and <prefix>.<purpose>.dlq);
 // "owns" are the exchanges it publishes to. Every agreed exchange can be read (bound to) by everyone.
-// "readsLogs" marks the one group that stores everyone's log records from system.logs (G5).
+// "readsLogs" marks the one user that stores everyone's log records from system.logs: G4's Users service
+// (users-service/src/log-consumer.js, queue g4.users.system-logs).
 // Each group also gets a dead-letter exchange <prefix>.dlx (direct). A queue declared with
 // x-dead-letter-exchange=<prefix>.dlx and x-dead-letter-routing-key=<queue> sends rejected messages there,
 // and the group binds <queue>.dlq to it with routing key <queue>. (Dead-lettering through the default
@@ -67,10 +68,11 @@ const GROUPS = [
   { user: 'g2-events', prefix: 'g2', owns: ['events'] },
   { user: 'g3-ticketing', prefix: 'g3.ticketing', owns: ['ticketing.events'] },
   { user: 'g3-billing', prefix: 'g3.billing', owns: ['billing.events'] },
-  { user: 'g4-platform', prefix: 'g4', owns: [] }, // G4's own services (gateway, Users): log records for now
-  { user: 'g5-places', prefix: 'g5', owns: ['places'], readsLogs: true },
+  // G4's own services (gateway, Users): they publish their log records, and the Users service stores everyone's.
+  { user: 'g4-platform', prefix: 'g4', owns: [], readsLogs: true },
+  { user: 'g5-places', prefix: 'g5', owns: ['places'] },
 ];
-// Every service publishes its warnings and errors here (format: local-broker/README.md); only G5 reads it.
+// Every service publishes its warnings and errors here (format: local-broker/README.md); only G4 reads it.
 const LOGS = 'system.logs';
 const EXCHANGES = [
   ...[...GROUPS.flatMap((g) => g.owns), LOGS].map((name) => ({ name, type: 'topic' })),

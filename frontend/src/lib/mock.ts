@@ -792,7 +792,7 @@ export async function mockFetch(url: string, init: RequestInit = {}): Promise<Re
       const action = p.get('action');
       const userId = p.get('user');
       const q = (p.get('q') ?? '').trim().toLowerCase();
-      if (category !== null && !['admin', 'auth', 'account', 'system'].includes(category)) return problem(400, 'Bad Request', 'invalid category');
+      if (category !== null && !['admin', 'auth', 'account', 'system', 'log'].includes(category)) return problem(400, 'Bad Request', 'invalid category');
       if (userId !== null && !UUID_RE.test(userId)) return problem(400, 'Bad Request', 'user must be an account ID');
       const before = p.get('before') === null ? Infinity : Number(p.get('before'));
       const limit = Math.min(200, Math.max(1, Number.parseInt(p.get('limit') ?? '', 10) || 50));

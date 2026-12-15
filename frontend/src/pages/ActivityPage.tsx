@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ScrollText, Search, X } from 'lucide-react';
 import { api } from '../lib/api';
-import { ACTION_INFO, describeDetails, type AuditCategory, type AuditEntry, type AuditPage } from '../lib/admin';
+import { ACTION_INFO, describeDetails, logSource, type AuditCategory, type AuditEntry, type AuditPage } from '../lib/admin';
 import { formatDate, relativeTime } from '../lib/format';
 import { useApi } from '../lib/useApi';
 import { Badge, Button, Card, EmptyState, ErrorState, PageHeader, Skeleton, Tabs, cx } from '../components/ui';
@@ -74,7 +74,7 @@ export function ActivityPage() {
       <PageHeader
         eyebrow="Admin · G4 Users"
         title="Activity log"
-        description="Sign-ups, sign-ins, failed sign-in attempts, profile changes and every admin action, newest first. Sign-in events are kept for 90 days; admin actions are kept."
+        description="Sign-ups, sign-ins, failed sign-in attempts, profile changes, every admin action, and the warnings and errors every service sends to the broker (System logs), newest first. Sign-in events are kept for 90 days, system logs for 7 days; admin actions are kept."
       />
 
       <Card className="overflow-hidden">
@@ -88,6 +88,7 @@ export function ActivityPage() {
               { value: 'auth', label: 'Sign-ins' },
               { value: 'account', label: 'Profile changes' },
               { value: 'system', label: 'From AWS' },
+              { value: 'log', label: 'System logs' },
             ]}
           />
           <label className="flex items-center gap-2 text-sm text-ink-700">
@@ -95,12 +96,12 @@ export function ActivityPage() {
             Failed sign-ins only
           </label>
           <label className="relative lg:ml-auto lg:w-72">
-            <span className="sr-only">Filter by email</span>
+            <span className="sr-only">Filter by email or correlation ID</span>
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Filter by email"
+              placeholder="Filter by email or correlation ID"
               maxLength={200}
               className="h-10 w-full rounded-lg bg-white pl-9 pr-3 text-sm ring-1 ring-ink-200 placeholder:text-ink-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
             />
@@ -154,7 +155,7 @@ export function ActivityPage() {
                         )}
                       </td>
                       <td className="hidden px-4 py-3 text-ink-600 lg:table-cell">
-                        {e.action.startsWith('system.') ? 'AWS (make-admin.sh)' : byOther ? e.actor_email : '—'}
+                        {e.action.startsWith('system.') ? 'AWS (make-admin.sh)' : e.action.startsWith('log.') ? logSource(e) ?? '—' : byOther ? e.actor_email : '—'}
                       </td>
                       <td className="hidden px-4 py-3 font-mono text-xs text-ink-500 xl:table-cell">{e.ip?.replace(/^::ffff:/, '') ?? '—'}</td>
                     </tr>

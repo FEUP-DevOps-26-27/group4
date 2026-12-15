@@ -15,8 +15,8 @@ export interface LogForwarderProps {
 }
 
 /**
- * Sends the Users service's warnings and errors to the broker's system.logs exchange, where G5 stores the logs
- * of the whole system. The Users Lambda cannot do it itself: its subnets have no internet access (a NAT gateway
+ * Sends the Users service's warnings and errors to the broker's system.logs exchange, which carries the logs
+ * of the whole system (stored by the Users container: users-service/src/log-consumer.js). The Users Lambda cannot do it itself: its subnets have no internet access (a NAT gateway
  * is not free) and the broker is public. CloudWatch Logs passes the matching lines to this function instead,
  * which runs outside the VPC. See users-service/src/log-forwarder.js.
  */

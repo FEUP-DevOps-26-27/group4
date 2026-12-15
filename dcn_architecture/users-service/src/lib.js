@@ -147,6 +147,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS audit_log_action ON audit_log (action, id DESC);
 CREATE INDEX IF NOT EXISTS audit_log_target ON audit_log (target_id, id DESC);
 CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log (at);
+-- Log records from the broker's system.logs (log-consumer.js) are actions log.<level>. The broker may
+-- deliver one twice: its message id is saved only once.
+CREATE UNIQUE INDEX IF NOT EXISTS audit_log_log_message ON audit_log ((details->>'messageId'))
+  WHERE action LIKE 'log.%';
 `;
 
 /**
@@ -172,6 +176,22 @@ async function auditBestEffort(pool, entry) {
     }
   } catch (e) {
     console.error('audit log write failed', entry.action, e.message);
+  }
+}
+
+/**
+ * Saves one log record from system.logs (see log-consumer.js) as action log.<level>, dated when it happened.
+ * A record already saved (same message id) is skipped. Throws when the database cannot be written, so the
+ * consumer leaves the record on the queue. Log records are deleted after 7 days.
+ */
+async function storeLogRecord(pool, { at, level, details }) {
+  await pool.query(
+    `INSERT INTO audit_log (at, action, details) VALUES ($1, $2, $3)
+     ON CONFLICT ((details->>'messageId')) WHERE action LIKE 'log.%' DO NOTHING`,
+    [at, `log.${level}`, JSON.stringify(details)],
+  );
+  if (Math.random() < 0.01) {
+    await pool.query(`DELETE FROM audit_log WHERE action LIKE 'log.%' AND at < now() - interval '7 days'`);
   }
 }
 
@@ -212,4 +232,6 @@ function db() {
   return poolPromise;
 }
 
-module.exports = { env, secrets, readSecret, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles };
+module.exports = {
+  env, secrets, readSecret, db, audit, auditBestEffort, storeLogRecord, transaction, ROLES, normalizeRoles,
+};

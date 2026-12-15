@@ -1,5 +1,5 @@
-// Tests for src/log-publisher.js: warnings and errors go to the shared broker's system.logs exchange, where G5
-// stores them. No broker needed: amqplib's connect() is replaced by a fake.
+// Tests for src/log-publisher.js: warnings and errors go to the shared broker's system.logs exchange, where
+// G4's Users service stores them. No broker needed: amqplib's connect() is replaced by a fake.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
