@@ -87,7 +87,9 @@ when it is back. The `system.logs` queue that G5 declares has the same limits as
 messages or 50 MB, then new messages are rejected), so do not publish one record per request.
 
 G4's gateway and Users service do this with `users-service/src/log-publisher.js` (copied to
-`local-gateway/`); any group can copy it. Locally, set `LOG_PUBLISH_MIN_LEVEL=error` to send errors only.
+`local-gateway/`); any group can copy it. Locally, set `LOG_PUBLISH_MIN_LEVEL=error` to send errors only. On AWS a
+separate Lambda does it for the Users service (`lib/log-forwarder.ts`). Lambda can send a batch twice: a repeated
+record has the same `messageId`, so drop the ones already stored.
 
 ## Moving to the shared broker
 
