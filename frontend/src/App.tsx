@@ -26,17 +26,18 @@ function RequireAuth({ children, roles }: { children: ReactNode; roles?: Role[] 
     return <div className="grid min-h-[50vh] place-items-center"><Spinner className="size-6" /></div>;
   }
   if (roles && !hasRole(...roles)) {
+    const adminOnly = roles.length === 1 && roles[0] === 'admin';
     const needed = roles.map((r) => ROLE_INFO[r].label).join(' or ');
     return (
       <Card>
         <EmptyState
           icon={<Lock className="size-6" />}
           title={`This area is for ${needed} accounts`}
-          action={roles.includes('admin')
+          action={adminOnly
             ? <Link to="/"><Button variant="secondary" size="sm">Go home</Button></Link>
             : <Link to="/profile"><Button variant="secondary" size="sm">Find my account ID</Button></Link>}
         >
-          {roles.includes('admin') ? 'Only admins can open it.' : 'Ask an admin to grant you the role, then sign in again.'}
+          {adminOnly ? 'Only admins can open it.' : 'Ask an admin to grant you access, then sign in again.'}
         </EmptyState>
       </Card>
     );
