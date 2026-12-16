@@ -6,8 +6,9 @@
 // Queue g4.users.system-logs, bound to system.logs with "#" (every group, service and level). It is durable,
 // so records published while this service is down wait for it. Delivery is at least once: a record is
 // acknowledged only after it is saved, and the message id makes a repeated record a no-op.
-//   - A record that cannot be read (not JSON, not a LogRecord, unknown level) is rejected without requeue and
-//     goes to g4.users.system-logs.dlq through G4's dead-letter exchange g4.dlx, to be looked at by hand.
+//   - A record that cannot be read (not JSON, not a LogRecord, unknown level), or that the database refuses
+//     whenever it is tried, is rejected without requeue and goes to g4.users.system-logs.dlq through G4's
+//     dead-letter exchange g4.dlx, to be looked at by hand.
 //   - When saving fails (the database is down), the connection is closed: the broker gives every unacknowledged
 //     record back to the queue, and the consumer reconnects later with exponential backoff.
 //
@@ -20,6 +21,12 @@ const DLX = 'g4.dlx';
 const TEXT_FIELDS = ['group', 'service', 'correlationId', 'method', 'path', 'upstream', 'error', 'message'];
 const NUMBER_FIELDS = ['status', 'durationMs'];
 const MAX_TEXT = 500; // characters kept of each text field: a record is a line in a table, not a dump
+
+// PostgreSQL cannot store a NUL character or half of a surrogate pair in JSON (cutting a text can split one).
+const storable = (text) => text.slice(0, MAX_TEXT).toWellFormed().replaceAll('\0', '');
+
+// PostgreSQL "data exception" (SQLSTATE class 22): the value itself is the problem, so trying again cannot work.
+const isRefused = (e) => /^22/.test(e.code);
 
 /**
  * One message from system.logs as the row to save, or null when it is not a valid LogRecord.
@@ -39,7 +46,7 @@ function parseLogRecord(content, routingKey) {
   const at = new Date(occurredAt);
   if (typeof occurredAt !== 'string' || Number.isNaN(at.getTime())) return null;
   const details = { messageId, routingKey };
-  for (const k of TEXT_FIELDS) if (typeof p[k] === 'string') details[k] = p[k].slice(0, MAX_TEXT);
+  for (const k of TEXT_FIELDS) if (typeof p[k] === 'string') details[k] = storable(p[k]);
   for (const k of NUMBER_FIELDS) if (Number.isFinite(p[k])) details[k] = p[k];
   return { at: at.toISOString(), level: p.level, details };
 }
@@ -95,6 +102,12 @@ function createLogConsumer({
     try {
       await store(record);
     } catch (e) {
+      if (isRefused(e)) {
+        counts.rejected += 1;
+        log.error(`system.logs consumer: the database refuses a record (${e.message}); moved to ${queue}.dlq`);
+        quietly(() => ch.nack(msg, false, false));
+        return;
+      }
       counts.storeFailures += 1;
       if (channel === ch) {
         log.error(`system.logs consumer: cannot save a record (${e.message}); reconnecting later`);
@@ -164,4 +177,4 @@ function logConsumerFromEnv(env, { store, ...overrides }) {
   return createLogConsumer({ url, store, ...overrides });
 }
 
-module.exports = { createLogConsumer, logConsumerFromEnv, parseLogRecord, QUEUE, DLX };
+module.exports = { createLogConsumer, logConsumerFromEnv, parseLogRecord, isRefused, QUEUE, DLX };

@@ -55,12 +55,12 @@ every request) to the topic exchange `system.logs`; only `g4-platform` can read 
 bound with `#`, and saves each record in its activity log. Admins see them on the frontend's Activity page, tab
 *System logs*, or with `GET /admin/audit?category=log` (`q=<correlation ID>` finds one request). Records are
 kept 7 days. Delivery is at least once: a record is acknowledged only once it is saved, and the `messageId` makes a
-repeat a no-op. A record it cannot read goes to `g4.users.system-logs.dlq`. This runs in the Users container
+repeat a no-op. A record it cannot read, or that the database refuses, goes to `g4.users.system-logs.dlq`. This runs in the Users container
 (local and `compose.integration.yaml`). On AWS the Users service is a Lambda, which cannot hold a consumer:
 there a Lambda event source mapping reads the same queue and calls `users-service/src/log-store.js`, which
 saves the records with the same rules (`lib/system-log-store.ts`). The queue and the mapping's broker login (Secrets
 Manager `dcn/g4/mq-g4-platform`) are set by `scripts/broker-setup.mjs`: run it again after deploying. A record
-it cannot read is skipped and counted in its logs (a mapping can only retry a whole batch).
+it cannot read, or that the database refuses, is skipped and counted in its logs (a mapping can only retry a whole batch).
 
 **Routing key:** `<group>.<service>.<level>`, for example `g4.gateway.error` or `g3.billing.warn`. Levels are
 `warn` and `error`. The Users service binds one queue with `#` to receive everything.

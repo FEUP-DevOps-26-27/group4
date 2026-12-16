@@ -4,7 +4,6 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { env, secrets, db, audit, auditBestEffort, transaction, ROLES, normalizeRoles } = require('./lib');
 const { metricsMiddleware, metricsHandler } = require('./metrics');
-const { logPublisherFromEnv } = require('./log-publisher');
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -14,9 +13,8 @@ const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10); // equalises logi
 
 const app = express();
 app.disable('x-powered-by');
-// Warnings and errors also go to the shared broker (system.logs). The local Users container reads them back,
-// with every other service's, into the activity log (log-consumer.js). Disabled unless AMQP_HOST is set.
-app.locals.logPublisher = logPublisherFromEnv(process.env, 'users-service');
+// Warnings and errors also go to app.locals.logPublisher, which server.js sets. Not here: it opens a connection
+// to the broker, which would keep a one-off command (grantRole in index.js) from ending.
 
 // Correlation ID + structured request log (one JSON line on stdout per request, collected by Promtail -> Loki).
 // The ID comes from the gateway's X-Correlation-ID header, or is generated when the service is called directly.
@@ -42,7 +40,7 @@ app.use((req, res, next) => {
     };
     console.log(JSON.stringify(record));
     try {
-      req.app.locals.logPublisher.publish(record);
+      req.app.locals.logPublisher?.publish(record);
     } catch {
       // A log that cannot be sent must never affect the request.
     }
