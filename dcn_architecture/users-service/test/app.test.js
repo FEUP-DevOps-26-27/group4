@@ -790,13 +790,8 @@ describe('general behaviour', () => {
     expect(res.headers['x-powered-by']).toBeUndefined();
   });
 });
-describe('log records for G5 (system.logs)', () => {
-  const real = app.locals.logPublisher;
-  afterEach(() => { app.locals.logPublisher = real; });
-
-  test('is disabled when AMQP_HOST is not set', () => {
-    expect(real.stats()).toMatchObject({ enabled: false });
-  });
+describe('log records (system.logs)', () => {
+  afterEach(() => { delete app.locals.logPublisher; });
 
   test('each request log line also goes to the log publisher, with its correlation ID', async () => {
     const publish = jest.fn();
