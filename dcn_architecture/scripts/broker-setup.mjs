@@ -74,6 +74,8 @@ const GROUPS = [
 ];
 // Every service publishes its warnings and errors here (format: local-broker/README.md); only G4 reads it.
 const LOGS = 'system.logs';
+const LOG_QUEUE = 'g4.users.system-logs'; // read by the log store (users-service/src/log-consumer.js, log-store.js)
+const LOG_STORE_SECRET = 'dcn/g4/mq-g4-platform'; // as MQ_SECRET_NAME in lib/system-log-store.ts
 const EXCHANGES = [
   ...[...GROUPS.flatMap((g) => g.owns), LOGS].map((name) => ({ name, type: 'topic' })),
   ...GROUPS.map((g) => ({ name: `${g.prefix}.dlx`, type: 'direct' })),
@@ -233,6 +235,35 @@ async function main() {
       'PUT', `user-limits/${encodeURIComponent(g.user)}/max-connections`, { value: LIMITS.maxConnections });
     if (!DRY) await api('PUT', `user-limits/${encodeURIComponent(g.user)}/max-channels`, { value: LIMITS.maxChannels });
     await step(`set queue policy for ${g.prefix}.*`, 'PUT', `policies/${v}/${encodeURIComponent(`dcn-${g.user}`)}`, queuePolicy(g));
+  }
+
+  // The log store's queue. Locally the Users container declares it itself (log-consumer.js). On AWS a Lambda
+  // event source mapping reads it (lib/system-log-store.ts), and a mapping never declares queues, so it is
+  // made here, with the same arguments as the container uses.
+  const store = GROUPS.find((g) => g.readsLogs);
+  const q = encodeURIComponent(LOG_QUEUE);
+  await step(`declare queue ${LOG_QUEUE}.dlq`, 'PUT', `queues/${v}/${q}.dlq`, { durable: true, auto_delete: false, arguments: {} });
+  await step(`bind ${LOG_QUEUE}.dlq to ${store.prefix}.dlx`, 'POST', `bindings/${v}/e/${encodeURIComponent(`${store.prefix}.dlx`)}/q/${q}.dlq`, { routing_key: LOG_QUEUE });
+  await step(`declare queue ${LOG_QUEUE}`, 'PUT', `queues/${v}/${q}`, {
+    durable: true, auto_delete: false,
+    arguments: { 'x-dead-letter-exchange': `${store.prefix}.dlx`, 'x-dead-letter-routing-key': LOG_QUEUE },
+  });
+  await step(`bind ${LOG_QUEUE} to ${LOGS} (#)`, 'POST', `bindings/${v}/e/${encodeURIComponent(LOGS)}/q/${q}`, { routing_key: '#' });
+
+  // The event source mapping reads its broker login from Secrets Manager, not SSM: copy G4's password there.
+  if (STORE === 'ssm') {
+    const { password } = passwordFor(store.user);
+    const label = `copy ${store.user}'s password to Secrets Manager ${LOG_STORE_SECRET}`;
+    plan.push(label);
+    if (!DRY) {
+      try {
+        aws(['secretsmanager', 'put-secret-value', '--secret-id', LOG_STORE_SECRET,
+          '--secret-string', JSON.stringify({ username: store.user, password })]);
+      } catch (e) {
+        if (!String(e.stderr).includes('ResourceNotFoundException')) throw e;
+        plan[plan.length - 1] = `skipped: ${label} (no such secret yet: deploy DcnStack, then run this again)`;
+      }
+    }
   }
 
   for (const line of plan) console.log(`${DRY ? 'would ' : ''}${line}`);

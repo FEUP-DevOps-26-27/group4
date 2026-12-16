@@ -11,7 +11,8 @@
 //   - When saving fails (the database is down), the connection is closed: the broker gives every unacknowledged
 //     record back to the queue, and the consumer reconnects later with exponential backoff.
 //
-// Runs only in a long-running process (server.js, docker compose). The Lambda on AWS cannot hold a consumer.
+// Runs only in a long-running process (server.js, docker compose). The Lambda on AWS cannot hold a consumer:
+// there log-store.js saves the same records, called by an Amazon MQ event source mapping.
 const { amqpUrlFromEnv, EXCHANGE, LEVELS } = require('./log-publisher');
 
 const QUEUE = 'g4.users.system-logs';
