@@ -46,6 +46,13 @@ test('throws when the database cannot be written, so the batch goes back to the 
   await expect(handler(event(b64(logRecord('m1'))))).rejects.toThrow('db down');
 });
 
+test('skips a record the database refuses and saves the rest of the batch', async () => {
+  const refused = Object.assign(new Error('invalid input syntax for type timestamp'), { code: '22007' });
+  const { handler, store } = setup({ store: jest.fn().mockRejectedValueOnce(refused).mockResolvedValue() });
+  expect(await handler(event(b64(logRecord('bad')), b64(logRecord('good'))))).toEqual({ stored: 1, rejected: 1 });
+  expect(store).toHaveBeenCalledTimes(2);
+});
+
 test('does not open the database for a batch with nothing to save', async () => {
   const pool = jest.fn();
   const handler = createHandler({ pool, store: jest.fn(), log: { log: jest.fn() } });

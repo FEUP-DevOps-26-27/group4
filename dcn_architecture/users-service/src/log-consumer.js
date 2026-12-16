@@ -177,4 +177,4 @@ function logConsumerFromEnv(env, { store, ...overrides }) {
   return createLogConsumer({ url, store, ...overrides });
 }
 
-module.exports = { createLogConsumer, logConsumerFromEnv, parseLogRecord, QUEUE, DLX };
+module.exports = { createLogConsumer, logConsumerFromEnv, parseLogRecord, isRefused, QUEUE, DLX };

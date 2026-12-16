@@ -60,7 +60,7 @@ repeat a no-op. A record it cannot read, or that the database refuses, goes to `
 there a Lambda event source mapping reads the same queue and calls `users-service/src/log-store.js`, which
 saves the records with the same rules (`lib/system-log-store.ts`). The queue and the mapping's broker login (Secrets
 Manager `dcn/g4/mq-g4-platform`) are set by `scripts/broker-setup.mjs`: run it again after deploying. A record
-it cannot read is skipped and counted in its logs (a mapping can only retry a whole batch).
+it cannot read, or that the database refuses, is skipped and counted in its logs (a mapping can only retry a whole batch).
 
 **Routing key:** `<group>.<service>.<level>`, for example `g4.gateway.error` or `g3.billing.warn`. Levels are
 `warn` and `error`. The Users service binds one queue with `#` to receive everything.
