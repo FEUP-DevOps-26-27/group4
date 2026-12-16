@@ -4,6 +4,7 @@ node_modules
 users-service/node_modules
 dist
 dist-log-forwarder
+dist-log-store
 # CDK asset staging directory
 cdk.context.json
 .cdk.staging

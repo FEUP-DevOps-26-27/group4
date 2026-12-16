@@ -13,6 +13,7 @@ import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
 import { LogForwarder } from './log-forwarder';
+import { SystemLogStore } from './system-log-store';
 
 export interface DcnStackProps extends cdk.StackProps {
   alertEmail: string;
@@ -272,6 +273,27 @@ export class DcnStack extends cdk.Stack {
         brokerEndpoint: cdk.Fn.select(0, broker.attrAmqpEndpoints),
         code: lambda.Code.fromAsset('users-service/dist-log-forwarder'),
       });
+
+      // ---- Everyone's log records from system.logs, saved in the activity log (Activity page, System logs) ----
+      // The same database settings and secrets as the Users Lambda: the code reads all three at start-up.
+      const ssmNames = ['db-password', 'jwt-private-key', 'service-key'].map((n) => `${SSM_PREFIX}/${n}`);
+      const logStore = new SystemLogStore(this, 'SystemLogStore', {
+        brokerArn: broker.attrArn,
+        code: lambda.Code.fromAsset('users-service/dist-log-store'),
+        vpc,
+        securityGroup: fnSg,
+        environment: {
+          DB_HOST: db.instanceEndpoint.hostname,
+          DB_PORT: '5432',
+          DB_NAME: 'users',
+          DB_USER: 'dcn_admin',
+          SSM_DB_PASSWORD: ssmNames[0],
+          SSM_JWT_PRIVATE_KEY: ssmNames[1],
+          SSM_SERVICE_KEY: ssmNames[2],
+        },
+        ssmParameterArns: ssmNames.map((n) => this.formatArn({ service: 'ssm', resource: 'parameter', resourceName: n.slice(1) })),
+      });
+      logStore.fn.node.addDependency(ssmEndpoint);
     }
 
     // ---- Alarms (CloudWatch) ----
