@@ -82,6 +82,14 @@ describe('parseLogRecord', () => {
     expect(details.error).toHaveLength(500);
   });
 
+  test('removes what PostgreSQL cannot store in JSON: NUL characters and halves of a character', () => {
+    const cutEmoji = `${'e'.repeat(499)}😀`; // cut at 500 characters, it would end in half an emoji
+    const { details } = parseLogRecord(message(logRecord({}, { message: 'a\u0000b', error: cutEmoji, path: '/x\ud800' })).content, 'k');
+    expect(details.message).toBe('ab');
+    expect(details.error).toBe(`${'e'.repeat(499)}\ufffd`);
+    expect(details.path).toBe('/x\ufffd');
+  });
+
   test.each([
     ['not JSON', '{oops'],
     ['another message type', logRecord({ type: 'BookingConfirmed' })],
@@ -148,6 +156,23 @@ describe('createLogConsumer', () => {
     expect(broker.connections[0].closed).toBe(true);
     await until(() => broker.connects === 2 && consumer.stats().connected);
     expect(consumer.stats()).toMatchObject({ connected: true, storeFailures: 1 });
+    await consumer.close();
+  });
+
+  test('rejects a record the database refuses (to the dead-letter queue) and keeps reading, instead of retrying it forever', async () => {
+    const broker = fakeBroker();
+    const refused = Object.assign(new Error('unsupported Unicode escape sequence'), { code: '22P05' });
+    const store = jest.fn().mockRejectedValueOnce(refused).mockResolvedValue();
+    const consumer = make(broker, { store });
+    await until(() => consumer.stats().connected);
+    const bad = message(logRecord());
+    const good = message(logRecord({ messageId: 'm-2' }));
+    await broker.deliver(bad);
+    await broker.deliver(good);
+    expect(broker.nacks).toEqual([{ msg: bad, requeue: false }]);
+    expect(broker.acks).toEqual([good]);
+    expect(broker.connects).toBe(1);
+    expect(consumer.stats()).toMatchObject({ connected: true, stored: 1, rejected: 1, storeFailures: 0 });
     await consumer.close();
   });
 
